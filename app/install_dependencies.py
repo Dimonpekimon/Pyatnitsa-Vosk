@@ -164,7 +164,6 @@ def asr_model_status(download: bool) -> bool:
     """Проверяет модель распознавания речи Vosk; при download — качает её."""
     _head("Модель распознавания речи (Vosk)")
     try:
-        import config
         import speech
     except Exception as exc:  # noqa: BLE001
         _line(f"  [!] Модули распознавания не загрузились: {exc}")

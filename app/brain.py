@@ -544,11 +544,13 @@ class Brain:
         for candidate in candidates:
             if self.provider == "openai":
                 messages = self._messages_openai(prompt, image_b64, image_mime)
-                attempt = lambda m=candidate: self._post_openai(m, messages, temperature)
+                # lambda намеренно: m=candidate фиксирует текущую модель в
+                # цикле, а def внутри цикла читается хуже.
+                attempt = lambda m=candidate: self._post_openai(m, messages, temperature)  # noqa: E731
             else:
                 payload = self._payload(prompt, image_b64=image_b64,
                                         image_mime=image_mime, temperature=temperature)
-                attempt = lambda m=candidate: self._post(m, payload)
+                attempt = lambda m=candidate: self._post(m, payload)  # noqa: E731
             try:
                 data = attempt()
                 used_model = candidate
