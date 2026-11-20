@@ -39,14 +39,12 @@ from utils import (contains_word, from_en_layout, log, normalize_command_text,
                    stem_matches, stem_ru, warm_word_boundaries)
 from vision import Vision
 
-_MONTHS_GENITIVE = (
-    "января", "февраля", "марта", "апреля", "мая", "июня",
-    "июля", "августа", "сентября", "октября", "ноября", "декабря",
-)
-_WEEKDAYS = (
-    "понедельник", "вторник", "среда", "четверг",
-    "пятница", "суббота", "воскресенье",
-)
+from handlers import DialogHandlers
+from handlers.common import CHANNELS, CHANNEL_TELEGRAM, CHANNEL_VOICE
+# CHANNEL_API в самом ядре не используется, но обязан здесь остаться:
+# selftest.py проверяет каналы через pyatnitsa_core.CHANNEL_API, а не через
+# handlers.common. Это публичная поверхность модуля, поэтому noqa, а не удаление.
+from handlers.common import CHANNEL_API  # noqa: F401
 
 
 @dataclass
@@ -59,18 +57,6 @@ class Intent:
     priority: int = 0
     example: str = ""
     tags: list = field(default_factory=list)
-
-
-# =====================================================================
-#  КАНАЛ ЗАПРОСА
-# =====================================================================
-#: Откуда пришла фраза. От канала зависит форма ответа: голосу и окну —
-#: текст, Telegram — картинка с подписью. Иначе «сделай скриншот» с телефона
-#: присылало бы путь к файлу на компьютере, который там бесполезен.
-CHANNEL_VOICE = "voice"
-CHANNEL_API = "api"
-CHANNEL_TELEGRAM = "telegram"
-CHANNELS = (CHANNEL_VOICE, CHANNEL_API, CHANNEL_TELEGRAM)
 
 
 # =====================================================================
@@ -896,7 +882,7 @@ def _serialized(method):
     return wrapped
 
 
-class Pyatnitsa:
+class Pyatnitsa(DialogHandlers):
     """Голосовой ассистент."""
 
     def __init__(self, mode: str | None = None, enable_tts: bool | None = None,
@@ -1178,6 +1164,7 @@ class Pyatnitsa:
         r"\s+(?:и|а)\s+потом\s+|\s+и\s+затем\s+|\s+затем\s+|\s+после\s+этого\s+|\s+и\s+",
         re.IGNORECASE,
     )
+
     _MAX_COMPOUND_PARTS = 3
 
     #: Минимальный балл для части составной команды. 5000 — совпадение по
@@ -1236,6 +1223,7 @@ class Pyatnitsa:
     # Короче этого слово не может быть обращением по нечёткому совпадению:
     # иначе «пятно» (5 букв) снималось бы как «пятница».
     _WAKE_FUZZY_MIN_LEN = 6
+
     _WAKE_PUNCT = " \t\r\n,.!?-—–…:;\"'()«»"
 
     @classmethod
@@ -1324,58 +1312,6 @@ class Pyatnitsa:
         if not found or "не удалось" in found.lower():
             return ResponseBank.get("unknown")
         return f"Вот что нашёл: {found}"
-
-    # ==================================================================
-    #  ОБРАБОТЧИКИ: ВРЕМЯ, ПОГОДА, ОБЩЕНИЕ
-    # ==================================================================
-    def _h_time(self, _raw, _alias) -> str:
-        return ResponseBank.get("time", value=datetime.now().strftime("%H:%M"))
-
-    def _h_date(self, _raw, _alias) -> str:
-        now = datetime.now()
-        value = f"{now.day} {_MONTHS_GENITIVE[now.month - 1]} {now.year} года, {_WEEKDAYS[now.weekday()]}"
-        return ResponseBank.get("date", value=value)
-
-    def _h_weather(self, raw, _alias) -> str:
-        return self.actions.weather(self._extract_city(raw))
-
-    def _h_briefing(self, _raw, _alias) -> str:
-        now = datetime.now()
-        parts = [
-            ResponseBank.get("briefing_lead"),
-            f"Сейчас {now.strftime('%H:%M')}, {now.day} {_MONTHS_GENITIVE[now.month - 1]}.",
-            self.actions.weather(None),
-        ]
-        upcoming = self.scheduler.upcoming()
-        if upcoming:
-            parts.append("Планы: " + "; ".join(upcoming) + ".")
-        else:
-            parts.append("Напоминаний на сегодня нет.")
-        return " ".join(parts)
-
-    def _h_greeting(self, _raw, _alias) -> str:
-        return ResponseBank.get("greeting")
-
-    def _h_how_are_you(self, _raw, _alias) -> str:
-        return ResponseBank.get("how_are_you")
-
-    def _h_thanks(self, _raw, _alias) -> str:
-        return ResponseBank.get("thanks")
-
-    def _h_praise(self, _raw, _alias) -> str:
-        return ResponseBank.get("praise")
-
-    def _h_affection(self, _raw, _alias) -> str:
-        return ResponseBank.get("affection")
-
-    def _h_apology(self, _raw, _alias) -> str:
-        return ResponseBank.get("apology")
-
-    def _h_who_are_you(self, _raw, _alias) -> str:
-        return ResponseBank.get("who_are_you", name=config.ASSISTANT_NAME)
-
-    def _h_good_night(self, _raw, _alias) -> str:
-        return ResponseBank.get("good_night")
 
     def _h_joke(self, _raw, _alias) -> str:
         return ResponseBank.get("joke")
@@ -2107,6 +2043,7 @@ class Pyatnitsa:
             # вхолостую: окно может продолжать работать.
             time.sleep(0.2)
             return ""
+
         # KeyboardInterrupt сюда не попадает: его обрабатывает главный цикл.
 
     def _wait_mic_clear(self) -> None:
@@ -2274,10 +2211,12 @@ class Pyatnitsa:
     # или просьба допускаются, но только с понятным вопросительным/повелительным
     # маркером — иначе «ну», «да», «ага» уходили бы в нейросеть.
     _MIN_COMMAND_CHARS = 3
+
     _QUESTION_PREFIXES = (
         "что ", "кто ", "где ", "когда ", "почему ", "зачем ", "как ",
         "объясни ", "расскажи ", "помоги ", "можешь ", "сколько ",
     )
+
     # Повелительные глаголы: фраза может не совпасть с реестром (новая
     # формулировка), но это явно команда, а не шум. Лучше отдать её нейросети,
     # чем отвечать «не расслышал» на понятную просьбу.
