@@ -39,7 +39,7 @@ from utils import (contains_word, from_en_layout, log, normalize_command_text,
                    stem_matches, stem_ru, warm_word_boundaries)
 from vision import Vision
 
-from handlers import AppHandlers, DialogHandlers
+from handlers import AppHandlers, DialogHandlers, SystemHandlers
 from handlers.common import CHANNELS, CHANNEL_TELEGRAM, CHANNEL_VOICE
 # CHANNEL_API в самом ядре не используется, но обязан здесь остаться:
 # selftest.py проверяет каналы через pyatnitsa_core.CHANNEL_API, а не через
@@ -882,7 +882,7 @@ def _serialized(method):
     return wrapped
 
 
-class Pyatnitsa(DialogHandlers, AppHandlers):
+class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers):
     """Голосовой ассистент."""
 
     def __init__(self, mode: str | None = None, enable_tts: bool | None = None,
@@ -1438,39 +1438,6 @@ class Pyatnitsa(DialogHandlers, AppHandlers):
     def _h_currency(self, raw, _alias) -> str:
         return self.actions.currency_rate(raw)
 
-    # ==================================================================
-    #  ОБРАБОТЧИКИ: ЗВУК И ЯРКОСТЬ
-    # ==================================================================
-    def _h_volume_up(self, _raw, _alias) -> str:
-        return self.actions.volume("up")
-
-    def _h_volume_down(self, _raw, _alias) -> str:
-        return self.actions.volume("down")
-
-    def _h_volume_set(self, raw, _alias) -> str:
-        level = self._extract_percent(raw)
-        if level is None:
-            return "На сколько процентов поставить громкость, сэр?"
-        return self.actions.volume("set", level=level)
-
-    def _h_volume_mute(self, _raw, _alias) -> str:
-        return self.actions.volume("mute")
-
-    def _h_volume_unmute(self, _raw, _alias) -> str:
-        return self.actions.volume("unmute")
-
-    def _h_brightness_up(self, _raw, _alias) -> str:
-        return self.actions.brightness("up")
-
-    def _h_brightness_down(self, _raw, _alias) -> str:
-        return self.actions.brightness("down")
-
-    def _h_brightness_set(self, raw, _alias) -> str:
-        level = self._extract_percent(raw)
-        if level is None:
-            return "Какая яркость нужна, сэр? Скажите, например, «яркость на 70»."
-        return self.actions.brightness("set", level=level)
-
     @staticmethod
     def _extract_percent(raw: str):
         match = re.search(r"(\d{1,3})\s*(?:%|процент\w*)?", normalize_text(raw))
@@ -1478,21 +1445,6 @@ class Pyatnitsa(DialogHandlers, AppHandlers):
             return None
         value = int(match.group(1))
         return value if 0 <= value <= 100 else None
-
-    # ==================================================================
-    #  ОБРАБОТЧИКИ: ПИТАНИЕ
-    # ==================================================================
-    def _h_lock(self, _raw, _alias) -> str:
-        return self.actions.lock_screen()
-
-    def _h_shutdown(self, _raw, _alias) -> str:
-        return self.actions.shutdown()
-
-    def _h_reboot(self, _raw, _alias) -> str:
-        return self.actions.reboot()
-
-    def _h_cancel_shutdown(self, _raw, _alias) -> str:
-        return self.actions.cancel_shutdown()
 
     # ==================================================================
     #  ОБРАБОТЧИКИ: НАПОМИНАНИЯ И ТАЙМЕРЫ
@@ -1620,24 +1572,6 @@ class Pyatnitsa(DialogHandlers, AppHandlers):
         for alias in sorted(aliases, key=len, reverse=True):
             text = text.replace(normalize_text(alias), " ")
         return " ".join(text.split()).strip(" ,.-")
-
-    # ==================================================================
-    #  ОБРАБОТЧИКИ: ОКНА
-    # ==================================================================
-    def _h_switch_app(self, _raw, _alias) -> str:
-        return self.actions.switch_window()
-
-    def _h_list_windows(self, _raw, _alias) -> str:
-        return self.actions.list_windows()
-
-    def _h_close_window(self, _raw, _alias) -> str:
-        return self.actions.close_window()
-
-    def _h_minimize(self, _raw, _alias) -> str:
-        return self.actions.minimize_window()
-
-    def _h_maximize(self, _raw, _alias) -> str:
-        return self.actions.maximize_window()
 
     # ==================================================================
     #  ОБРАБОТЧИКИ: ЭКРАН И ЗАМЕТКИ
@@ -1797,42 +1731,6 @@ class Pyatnitsa(DialogHandlers, AppHandlers):
 
     def _h_trash(self, _raw, _alias) -> str:
         return self.actions.empty_trash()
-
-    # ==================================================================
-    #  ОБРАБОТЧИКИ: СВЕДЕНИЯ О КОМПЬЮТЕРЕ И УТИЛИТЫ
-    # ==================================================================
-    def _h_system_info(self, _raw, _alias) -> str:
-        return self.actions.system_info()
-
-    def _h_disk_space(self, _raw, _alias) -> str:
-        return self.actions.disk_space()
-
-    def _h_memory(self, _raw, _alias) -> str:
-        return self.actions.memory()
-
-    def _h_battery(self, _raw, _alias) -> str:
-        return self.actions.battery()
-
-    def _h_uptime(self, _raw, _alias) -> str:
-        return self.actions.uptime()
-
-    def _h_ip_address(self, _raw, _alias) -> str:
-        return self.actions.ip_address()
-
-    def _h_monitor_off(self, _raw, _alias) -> str:
-        return self.actions.monitor_off()
-
-    def _h_sleep_mode(self, _raw, _alias) -> str:
-        return self.actions.sleep_mode()
-
-    def _h_random(self, raw, _alias) -> str:
-        return self.actions.random_choice(raw)
-
-    def _h_password(self, _raw, _alias) -> str:
-        return f"Ваш новый пароль: {self.actions.generate_password()}"
-
-    def _h_open_folder(self, raw, _alias) -> str:
-        return self.actions.open_common_folder(raw)
 
     def _h_repeat(self, _raw, _alias) -> str:
         """Повторяет последний ответ ассистента."""

@@ -9,5 +9,6 @@ from __future__ import annotations
 
 from .apps import AppHandlers
 from .dialog import DialogHandlers
+from .system import SystemHandlers
 
-__all__ = ["AppHandlers", "DialogHandlers"]
+__all__ = ["AppHandlers", "DialogHandlers", "SystemHandlers"]

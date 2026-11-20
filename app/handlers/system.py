@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""Звук, яркость, питание, окна и сведения о компьютере.
+
+Часть класса ``Pyatnitsa``: методы-обработчики живут здесь, а сам класс
+в ``pyatnitsa_core`` остаётся их наследником. Имена и сигнатуры не менялись.
+"""
+
+from __future__ import annotations
+
+
+class SystemHandlers:
+    # ==================================================================
+    #  ОБРАБОТЧИКИ: ЗВУК И ЯРКОСТЬ
+    # ==================================================================
+    def _h_volume_up(self, _raw, _alias) -> str:
+        return self.actions.volume("up")
+
+    def _h_volume_down(self, _raw, _alias) -> str:
+        return self.actions.volume("down")
+
+    def _h_volume_set(self, raw, _alias) -> str:
+        level = self._extract_percent(raw)
+        if level is None:
+            return "На сколько процентов поставить громкость, сэр?"
+        return self.actions.volume("set", level=level)
+
+    def _h_volume_mute(self, _raw, _alias) -> str:
+        return self.actions.volume("mute")
+
+    def _h_volume_unmute(self, _raw, _alias) -> str:
+        return self.actions.volume("unmute")
+
+    def _h_brightness_up(self, _raw, _alias) -> str:
+        return self.actions.brightness("up")
+
+    def _h_brightness_down(self, _raw, _alias) -> str:
+        return self.actions.brightness("down")
+
+    def _h_brightness_set(self, raw, _alias) -> str:
+        level = self._extract_percent(raw)
+        if level is None:
+            return "Какая яркость нужна, сэр? Скажите, например, «яркость на 70»."
+        return self.actions.brightness("set", level=level)
+
+    # ==================================================================
+    #  ОБРАБОТЧИКИ: ПИТАНИЕ
+    # ==================================================================
+    def _h_lock(self, _raw, _alias) -> str:
+        return self.actions.lock_screen()
+
+    def _h_shutdown(self, _raw, _alias) -> str:
+        return self.actions.shutdown()
+
+    def _h_reboot(self, _raw, _alias) -> str:
+        return self.actions.reboot()
+
+    def _h_cancel_shutdown(self, _raw, _alias) -> str:
+        return self.actions.cancel_shutdown()
+
+    # ==================================================================
+    #  ОБРАБОТЧИКИ: ОКНА
+    # ==================================================================
+    def _h_switch_app(self, _raw, _alias) -> str:
+        return self.actions.switch_window()
+
+    def _h_list_windows(self, _raw, _alias) -> str:
+        return self.actions.list_windows()
+
+    def _h_close_window(self, _raw, _alias) -> str:
+        return self.actions.close_window()
+
+    def _h_minimize(self, _raw, _alias) -> str:
+        return self.actions.minimize_window()
+
+    def _h_maximize(self, _raw, _alias) -> str:
+        return self.actions.maximize_window()
+
+    # ==================================================================
+    #  ОБРАБОТЧИКИ: СВЕДЕНИЯ О КОМПЬЮТЕРЕ И УТИЛИТЫ
+    # ==================================================================
+    def _h_system_info(self, _raw, _alias) -> str:
+        return self.actions.system_info()
+
+    def _h_disk_space(self, _raw, _alias) -> str:
+        return self.actions.disk_space()
+
+    def _h_memory(self, _raw, _alias) -> str:
+        return self.actions.memory()
+
+    def _h_battery(self, _raw, _alias) -> str:
+        return self.actions.battery()
+
+    def _h_uptime(self, _raw, _alias) -> str:
+        return self.actions.uptime()
+
+    def _h_ip_address(self, _raw, _alias) -> str:
+        return self.actions.ip_address()
+
+    def _h_monitor_off(self, _raw, _alias) -> str:
+        return self.actions.monitor_off()
+
+    def _h_sleep_mode(self, _raw, _alias) -> str:
+        return self.actions.sleep_mode()
+
+    def _h_random(self, raw, _alias) -> str:
+        return self.actions.random_choice(raw)
+
+    def _h_password(self, _raw, _alias) -> str:
+        return f"Ваш новый пароль: {self.actions.generate_password()}"
+
+    def _h_open_folder(self, raw, _alias) -> str:
+        return self.actions.open_common_folder(raw)
