@@ -675,50 +675,52 @@ class Actions:
                         best = (title, path)
         return best[1] if best else None
 
+    #: Куда обычно ставится программа — один список на программу.
+    #: Раньше список путей дублировался под каждое написание («steam» и
+    #: «стим», «vscode» и «вскод»), и копии разошлись: у «телеграмм» не было
+    #: пути из Program Files, у «пайчарм» — из JetBrains. Теперь источник
+    #: один, а написания сводятся к нему через ``_APP_ALIASES``.
+    _APP_PATHS = {
+        "steam": (
+            r"C:\Program Files (x86)\Steam\Steam.exe",
+            r"C:\Program Files\Steam\Steam.exe",
+        ),
+        "vscode": (
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ),
+        "pycharm": (
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Community\bin\pycharm64.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Professional\bin\pycharm64.exe"),
+            r"C:\Program Files\JetBrains\PyCharm Community Edition\bin\pycharm64.exe",
+        ),
+        "telegram": (
+            os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe"),
+            r"C:\Program Files\Telegram Desktop\Telegram.exe",
+        ),
+    }
+
+    #: Написание (в том числе кириллицей) -> ключ в ``_APP_PATHS``.
+    _APP_ALIASES = {
+        "steam": "steam",
+        "стим": "steam",
+        "vscode": "vscode",
+        "вскод": "vscode",
+        "pycharm": "pycharm",
+        "пайчарм": "pycharm",
+        "телеграм": "telegram",
+        "телеграмм": "telegram",
+    }
+
     def open_app(self, name: str) -> str:
         key = normalize_text(name)
         target = config.APPS.get(key)
         if target and self._launch(target):
             return f"Запускаю {key}."
 
-        candidates = {
-            "steam": [
-                r"C:\Program Files (x86)\Steam\Steam.exe",
-                r"C:\Program Files\Steam\Steam.exe",
-            ],
-            "стим": [
-                r"C:\Program Files (x86)\Steam\Steam.exe",
-                r"C:\Program Files\Steam\Steam.exe",
-            ],
-            "vscode": [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
-                r"C:\Program Files\Microsoft VS Code\Code.exe",
-            ],
-            "вскод": [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
-                r"C:\Program Files\Microsoft VS Code\Code.exe",
-            ],
-            "pycharm": [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Community\bin\pycharm64.exe"),
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Professional\bin\pycharm64.exe"),
-                r"C:\Program Files\JetBrains\PyCharm Community Edition\bin\pycharm64.exe",
-            ],
-            "пайчарм": [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Community\bin\pycharm64.exe"),
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\PyCharm Professional\bin\pycharm64.exe"),
-            ],
-            "телеграм": [
-                os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
-                os.path.expandvars(r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe"),
-                r"C:\Program Files\Telegram Desktop\Telegram.exe",
-            ],
-            "телеграмм": [
-                os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
-                os.path.expandvars(r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe"),
-            ],
-        }
-
-        for path in candidates.get(key, []):
+        canonical = self._APP_ALIASES.get(key)
+        for path in self._APP_PATHS.get(canonical, ()) if canonical else ():
             if os.path.exists(path):
                 return self.open_path(Path(path))
 
