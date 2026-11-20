@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from .apps import AppHandlers
 from .dialog import DialogHandlers
 
-__all__ = ["DialogHandlers"]
+__all__ = ["AppHandlers", "DialogHandlers"]
