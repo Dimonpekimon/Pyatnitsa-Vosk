@@ -448,7 +448,10 @@ def _make_handler(pyatnitsa, dispatcher: Dispatcher):
             channel = bus.subscribe()
             try:
                 self._event({"type": "hello", "state": events.current_state(),
-                             "wake": bool(getattr(config, "WAKE_WORD_REQUIRED", True)),
+                             # Флаг живёт в экземпляре (--no-wake); config —
+                             # запасной вариант для заглушек в тестах.
+                             "wake": bool(getattr(pyatnitsa, "wake_required",
+                                                  config.WAKE_WORD_REQUIRED)),
                              # В текстовом режиме микрофона нет: подсказка про
                              # оклик вводила бы в заблуждение.
                              "voice": getattr(pyatnitsa, "mode", "voice") != "text",

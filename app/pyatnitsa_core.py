@@ -887,6 +887,12 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
                 MediaHandlers, OrgHandlers):
     """Голосовой ассистент."""
 
+    #: Ждать слово-обращение перед командой. Значение на классе — запасное:
+    #: им пользуются экземпляры, собранные через ``__new__`` без ``__init__``
+    #: (заглушки в тестах, которым нужен только ``status()``). В обычном
+    #: создании атрибут перекрывается в ``__init__``.
+    wake_required = config.WAKE_WORD_REQUIRED
+
     def __init__(self, mode: str | None = None, enable_tts: bool | None = None,
                  wake_required: bool | None = None, background: bool | None = None):
         self.mode = mode or config.DEFAULT_INPUT_MODE
@@ -902,8 +908,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         self.speaker = get_speaker()
         if enable_tts is not None:
             self.speaker.enabled = enable_tts
-        if wake_required is not None:
-            config.WAKE_WORD_REQUIRED = wake_required
+        # Флаг «ждать слово-обращение» принадлежит экземпляру, а не модулю
+        # config. Раньше эта строка переписывала глобальную настройку, и второй
+        # ассистент (или тест) наследовал режим предыдущего — причём молча.
+        self.wake_required = (config.WAKE_WORD_REQUIRED if wake_required is None
+                              else bool(wake_required))
 
         self.actions = Actions()
         self.brain = Brain()
@@ -1523,7 +1532,7 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         # отдавал не больше двух записей, и «/status» при пяти напоминаниях
         # бодро докладывал «Активных задач: 2».
         task_count = self.scheduler.count
-        wake_state = "включено" if config.WAKE_WORD_REQUIRED else "выключено"
+        wake_state = "включено" if self.wake_required else "выключено"
         dialog_state = ("включён, продолжение "
                         f"{float(config.DIALOG_FOLLOW_UP_SEC):.0f} с"
                         if config.DIALOG_MODE else "выключен")
@@ -1851,7 +1860,7 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
                 self.mode = "text"
             return self._read_text()
 
-        if not config.WAKE_WORD_REQUIRED:
+        if not self.wake_required:
             return self._listen_command()
 
         # Окно диалога открыто — слушаем продолжение молча, без обращения.
