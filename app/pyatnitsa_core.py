@@ -1547,7 +1547,20 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
             f"Запуск: {'фоновый' if self.background else 'обычный'}. "
             f"Telegram: {'активен' if self.telegram.running else 'выключен'}. "
             f"Активных задач: {task_count}."
-        )
+        ) + self._failures_suffix()
+
+    def _failures_suffix(self) -> str:
+        """Хвост статуса про сбои действий.
+
+        Пустая строка, если сбоев не было: обычный статус должен звучать
+        ровно как раньше. Заглушки в тестах собираются через ``__new__``
+        и могут не иметь ``actions`` — для них хвост тоже пустой.
+        """
+        actions = getattr(self, "actions", None)
+        if actions is None:
+            return ""
+        report = actions.failure_report()
+        return f" {report}" if report else ""
 
     def _print_banner(self) -> None:
         log("=" * 62, "info")

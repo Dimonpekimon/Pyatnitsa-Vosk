@@ -13,7 +13,9 @@ import webbrowser
 from pathlib import Path
 
 import config
-from utils import log, normalize_text
+from utils import normalize_text
+
+from .failures import note as _fail
 
 
 class AppsMixin:
@@ -33,7 +35,7 @@ class AppsMixin:
             webbrowser.open(url)
             return "Открываю браузер."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка открытия браузера: {exc}", "error")
+            _fail("браузер", f"Ошибка открытия браузера: {exc}")
             return "Не удалось открыть браузер."
 
     def open_path(self, path: Path, label: str = "") -> str:
@@ -46,7 +48,7 @@ class AppsMixin:
             os.startfile(str(path))  # noqa: S606 — Windows-only API
             return f"Открыл {label or path.name}."
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось открыть {path}: {exc}", "error")
+            _fail("запуск программы", f"Не удалось открыть {path}: {exc}")
             return f"Не удалось открыть {path.name}."
 
     #: Русские названия популярных программ -> как они подписаны в «Пуске».
@@ -297,5 +299,5 @@ class AppsMixin:
             webbrowser.open("roblox-studio:" if studio else "roblox-player:")
             return f"Открываю {label}."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка запуска {label}: {exc}", "error")
+            _fail("Roblox", f"Ошибка запуска {label}: {exc}")
             return f"Не нашёл {label}, сэр. Проверьте, установлен ли он."

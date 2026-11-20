@@ -22,6 +22,9 @@ from pathlib import Path
 import config
 from utils import human_duration, log, normalize_text, plural_ru
 
+from .failures import note as _fail
+
+
 def _ps_escape(text: str) -> str:
     return (text or "").replace("'", "''").replace("\n", " ")[:200]
 
@@ -69,7 +72,7 @@ class SystemMixin:
             verb = "увеличил" if direction == "up" else "уменьшил"
             return f"Громкость {verb} до {percent} процентов."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка управления громкостью: {exc}", "error")
+            _fail("громкость", f"Ошибка управления громкостью: {exc}")
             return "Не удалось изменить громкость, сэр."
 
     # ---------------- ЯРКОСТЬ ----------------
@@ -89,7 +92,7 @@ class SystemMixin:
             sbc.set_brightness(new_level)
             return f"Яркость экрана теперь {new_level} процентов."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка управления яркостью: {exc}", "error")
+            _fail("яркость", f"Ошибка управления яркостью: {exc}")
             return "Не удалось изменить яркость, сэр."
 
     # ---------------- ПИТАНИЕ ----------------
@@ -98,7 +101,7 @@ class SystemMixin:
             ctypes.windll.user32.LockWorkStation()
             return "Рабочая станция заблокирована, сэр."
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось заблокировать экран: {exc}", "error")
+            _fail("блокировка экрана", f"Не удалось заблокировать экран: {exc}")
             return "Не удалось заблокировать экран."
 
     def shutdown(self, delay: int = 15) -> str:
@@ -108,7 +111,7 @@ class SystemMixin:
             return (f"Выключаю компьютер через {delay} секунд. "
                     "Скажите «отмена выключения», чтобы остановить.")
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка выключения: {exc}", "error")
+            _fail("выключение", f"Ошибка выключения: {exc}")
             return "Не удалось выключить компьютер."
 
     def reboot(self, delay: int = 15) -> str:
@@ -117,7 +120,7 @@ class SystemMixin:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return f"Перезагрузка через {delay} секунд. Скажите «отмена выключения», чтобы остановить."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка перезагрузки: {exc}", "error")
+            _fail("перезагрузка", f"Ошибка перезагрузки: {exc}")
             return "Не удалось перезагрузить компьютер."
 
     def cancel_shutdown(self) -> str:
@@ -128,7 +131,7 @@ class SystemMixin:
                 return "Отменил выключение, сэр."
             return "Нечего отменять — таймер выключения не запущен."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка отмены выключения: {exc}", "error")
+            _fail("отмена выключения", f"Ошибка отмены выключения: {exc}")
             return "Не удалось отменить выключение."
 
     # ---------------- ОКНА ----------------
@@ -142,7 +145,7 @@ class SystemMixin:
             pyautogui.keyUp("alt")
             return "Переключил окно."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка переключения окна: {exc}", "error")
+            _fail("окна", f"Ошибка переключения окна: {exc}")
             return "Не удалось переключить окно."
 
     def _foreground_window(self):
@@ -158,7 +161,7 @@ class SystemMixin:
             win32gui.PostMessage(self._foreground_window(), win32con.WM_CLOSE, 0, 0)
             return "Закрыл активное окно."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка закрытия окна: {exc}", "error")
+            _fail("окна", f"Ошибка закрытия окна: {exc}")
             return "Не удалось закрыть окно."
 
     def minimize_window(self) -> str:
@@ -170,7 +173,7 @@ class SystemMixin:
             win32gui.ShowWindow(self._foreground_window(), win32con.SW_MINIMIZE)
             return "Свернул окно."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка сворачивания: {exc}", "error")
+            _fail("окна", f"Ошибка сворачивания: {exc}")
             return "Не удалось свернуть окно."
 
     def maximize_window(self) -> str:
@@ -182,7 +185,7 @@ class SystemMixin:
             win32gui.ShowWindow(self._foreground_window(), win32con.SW_MAXIMIZE)
             return "Развернул окно на весь экран."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка разворачивания: {exc}", "error")
+            _fail("окна", f"Ошибка разворачивания: {exc}")
             return "Не удалось развернуть окно."
 
     def list_windows(self) -> str:
@@ -255,7 +258,7 @@ class SystemMixin:
         try:
             user32 = ctypes.windll.user32
         except Exception as exc:  # noqa: BLE001
-            log(f"Окна недоступны: {exc}", "debug")
+            _fail("окна", f"Окна недоступны: {exc}")
             return []
 
         titles: list = []
@@ -277,7 +280,7 @@ class SystemMixin:
         try:
             user32.EnumWindows(prototype(collect), 0)
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка перечисления окон: {exc}", "debug")
+            _fail("окна", f"Ошибка перечисления окон: {exc}")
         return titles
 
     @staticmethod
@@ -293,7 +296,7 @@ class SystemMixin:
             user32.GetWindowTextW(hwnd, buffer, length + 1)
             return " ".join((buffer.value or "").split())
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось прочитать активное окно: {exc}", "debug")
+            _fail("активное окно", f"Не удалось прочитать активное окно: {exc}")
             return ""
 
     @staticmethod
@@ -324,7 +327,11 @@ class SystemMixin:
         """Кодировка консоли: tasklist пишет в OEM, а не в UTF-8."""
         try:
             code_page = int(ctypes.windll.kernel32.GetOEMCP())
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # Молча подставлять cp866 нельзя: на машине с другой кодовой
+            # страницей это даёт мусор вместо имён процессов.
+            _fail("кодировка консоли",
+                  f"Не удалось определить кодировку консоли: {exc}")
             return "cp866"
         return {65001: "utf-8", 437: "cp437", 850: "cp850",
                 852: "cp852", 855: "cp855", 866: "cp866"}.get(code_page, "cp866")
@@ -338,7 +345,7 @@ class SystemMixin:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception as exc:  # noqa: BLE001
-            log(f"tasklist не ответил: {exc}", "warn")
+            _fail("процессы", f"tasklist не ответил: {exc}")
             return []
         raw = result.stdout or b""
         if isinstance(raw, str):  # на случай text=True в будущем
@@ -424,7 +431,7 @@ class SystemMixin:
                 return "Корзина очищена."
             return "Корзина уже пуста или очистка недоступна."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка очистки корзины: {exc}", "error")
+            _fail("корзина", f"Ошибка очистки корзины: {exc}")
             return "Не удалось очистить корзину."
 
     # ---------------- СВЕДЕНИЯ О КОМПЬЮТЕРЕ ----------------
@@ -449,7 +456,7 @@ class SystemMixin:
                 return "Не удалось определить диски, сэр."
             return "Место на дисках — " + "; ".join(parts) + "."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка чтения места на диске: {exc}", "error")
+            _fail("диск", f"Ошибка чтения места на диске: {exc}")
             return "Не удалось узнать свободное место, сэр."
 
     @staticmethod
@@ -480,7 +487,7 @@ class SystemMixin:
             word = plural_ru(percent, "процент", "процента", "процентов")
             return f"Заряд батареи {percent} {word}, {tail}."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка чтения заряда батареи: {exc}", "error")
+            _fail("батарея", f"Ошибка чтения заряда батареи: {exc}")
             return "Не удалось узнать заряд батареи, сэр."
 
     @staticmethod
@@ -513,7 +520,7 @@ class SystemMixin:
             used = (status.ullTotalPhys - status.ullAvailPhys) / (1024 ** 3)
             return (int(status.dwMemoryLoad), used, total)
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка чтения памяти: {exc}", "debug")
+            _fail("память", f"Ошибка чтения памяти: {exc}")
             return (0, 0.0, 0.0)
 
     @classmethod
@@ -558,7 +565,7 @@ class SystemMixin:
             busy = total - (idle_after - idle_before)
             return max(0, min(100, round(100 * busy / total)))
         except Exception as exc:  # noqa: BLE001
-            log(f"Загрузка процессора не прочиталась: {exc}", "debug")
+            _fail("процессор", f"Загрузка процессора не прочиталась: {exc}")
             return -1
 
     @staticmethod
@@ -570,7 +577,7 @@ class SystemMixin:
             func.restype = ctypes.c_ulonglong
             return int(func() // 1000)
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка чтения времени работы: {exc}", "debug")
+            _fail("время работы", f"Ошибка чтения времени работы: {exc}")
             return 0
 
     @classmethod
@@ -615,7 +622,7 @@ class SystemMixin:
                 HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)
             return "Гашу экран, сэр. Двиньте мышью, чтобы вернуть."
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось выключить монитор: {exc}", "error")
+            _fail("монитор", f"Не удалось выключить монитор: {exc}")
             return "Не удалось выключить монитор, сэр."
 
     @staticmethod
@@ -631,12 +638,12 @@ class SystemMixin:
             try:
                 ctypes.windll.powrprof.SetSuspendState(False, False, False)
             except Exception as exc:  # noqa: BLE001
-                log(f"Ошибка спящего режима: {exc}", "error")
+                _fail("спящий режим", f"Ошибка спящего режима: {exc}")
 
         try:
             threading.Thread(target=_suspend, name="pyatnitsa-sleep", daemon=True).start()
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось запланировать сон: {exc}", "error")
+            _fail("спящий режим", f"Не удалось запланировать сон: {exc}")
             return "Не удалось перейти в спящий режим, сэр."
         return f"Перехожу в спящий режим через {int(delay)} секунду, сэр."
 
@@ -761,7 +768,7 @@ class SystemMixin:
         try:
             win32gui.EnumWindows(collect, None)
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось свернуть окна: {exc}", "error")
+            _fail("рабочий стол", f"Не удалось свернуть окна: {exc}")
             return "Не удалось свернуть окна, сэр."
         return "Свернул все окна." if hidden else "Открытых окон нет, сэр."
 
@@ -798,5 +805,5 @@ class SystemMixin:
             )
             return True
         except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось показать уведомление: {exc}", "debug")
+            _fail("уведомление", f"Не удалось показать уведомление: {exc}")
             return False

@@ -20,6 +20,9 @@ import requests
 import config
 from utils import log, normalize_text, plural_ru
 
+from .failures import note as _fail
+
+
 def _ru_number(value: float, digits: int = 2) -> str:
     """Число в русской записи: 3.086 -> «3,09», 300.0 -> «300».
 
@@ -62,7 +65,7 @@ def _http_json(url: str, timeout: float, attempts: int = _GEOCODE_ATTEMPTS) -> d
         try:
             return requests.get(url, timeout=timeout).json()
         except Exception as exc:  # noqa: BLE001
-            log(f"Запрос {url.split('?')[0]} не удался "
+            _fail("сеть", f"Запрос {url.split('?')[0]} не удался "
                 f"(попытка {attempt + 1}/{attempts}): {exc}", "debug")
     return None
 
@@ -785,7 +788,7 @@ class InfoMixin:
             return (f"В городе {name} сейчас {status}, {temperature} градусов, "
                     f"ощущается как {feels}. Ветер {wind} метров в секунду.")
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка метеослужбы: {exc}", "error")
+            _fail("погода", f"Ошибка метеослужбы: {exc}")
             return "Метеослужба недоступна, сэр."
 
     def _lookup(self, name: str, timeout: float, deadline: float,
@@ -806,7 +809,7 @@ class InfoMixin:
                 )
                 response = requests.get(url, timeout=timeout).json()
             except Exception as exc:  # noqa: BLE001
-                log(f"Геокодер: «{name}» не ответил "
+                _fail("геокодер", f"Геокодер: «{name}» не ответил "
                     f"(попытка {attempt + 1}/{attempts}): {exc}", "debug")
                 continue
             results = response.get("results")
@@ -896,7 +899,7 @@ class InfoMixin:
                         for item in results[:max_results]
                     ]
             except Exception as exc:  # noqa: BLE001
-                log(f"DuckDuckGo недоступен: {exc}", "debug")
+                _fail("поиск", f"DuckDuckGo недоступен: {exc}")
         return []
 
     @staticmethod
@@ -908,5 +911,5 @@ class InfoMixin:
             if found:
                 return wikipedia.summary(found[0], sentences=2)
         except Exception as exc:  # noqa: BLE001
-            log(f"Wikipedia недоступна: {exc}", "debug")
+            _fail("википедия", f"Wikipedia недоступна: {exc}")
         return "Не удалось найти информацию, сэр."

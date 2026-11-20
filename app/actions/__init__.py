@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from utils import CalcError, log
 
+from . import failures as failure_log
 from .apps import AppsMixin
 from .calc import calculate, extract_duration, parse_duration, prepare_expression
 from .info import (
@@ -53,3 +54,15 @@ class Actions(SystemMixin, AppsMixin, MediaMixin, InfoMixin):
     def __init__(self):
         self._volume = None
         self._city_cache: dict = {}
+
+    # ---------------- СБОИ ----------------
+    # Сами сбои считает actions/failures.py: часть перехватов стоит в
+    # @staticmethod-помощниках, где self недоступен, а счётчик нужен общий.
+    @property
+    def failures(self) -> dict:
+        """Копия счётчика сбоев: имя места → число сбоев."""
+        return failure_log.snapshot()
+
+    def failure_report(self) -> str:
+        """Строка для ``status()``; пустая, если сбоев не было."""
+        return failure_log.report()

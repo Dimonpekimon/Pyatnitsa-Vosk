@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 import config
-from utils import log
+
+from .failures import note as _fail
 
 # =====================================================================
 #  СНИМОК ЭКРАНА
@@ -33,7 +34,7 @@ class MediaMixin:
             user32.keybd_event(vk_code, 0, 0, 0)
             user32.keybd_event(vk_code, 0, 2, 0)
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка медиа-клавиши: {exc}", "debug")
+            _fail("медиа-клавиша", f"Ошибка медиа-клавиши: {exc}")
 
     # ---------------- СКРИНШОТ ----------------
     def screenshot(self, prefix: str = "Screenshot") -> Path | None:
@@ -77,7 +78,7 @@ class MediaMixin:
                 "(похоже, полноэкранная игра или защищённая поверхность)", "warn")
             return None
         if "error" in result:
-            log(f"Ошибка скриншота: {result['error']}", "error")
+            _fail("скриншот", f"Ошибка скриншота: {result['error']}")
             return None
         return path if result.get("ok") else None
 
@@ -99,7 +100,7 @@ class MediaMixin:
                 return "Буфер обмена пуст."
             return f"В буфере обмена: {content[:300]}"
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка чтения буфера: {exc}", "error")
+            _fail("буфер обмена", f"Ошибка чтения буфера: {exc}")
             return "Не удалось прочитать буфер обмена."
 
     def clipboard_set(self, text: str) -> str:
@@ -110,5 +111,5 @@ class MediaMixin:
             pyperclip.copy(text)
             return "Скопировал в буфер обмена."
         except Exception as exc:  # noqa: BLE001
-            log(f"Ошибка записи буфера: {exc}", "error")
+            _fail("буфер обмена", f"Ошибка записи буфера: {exc}")
             return "Не удалось записать в буфер обмена."
