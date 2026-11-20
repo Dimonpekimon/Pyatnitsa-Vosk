@@ -68,6 +68,19 @@ installer\
 > (шаг 3). Пока папка пуста, компиляция падает с человеческим сообщением,
 > а не собирает пустышку: в `Pyatnitsa.iss` стоят проверки `#if !FileExists`.
 
+### Что в репозитории есть, а чего нет
+
+| Чего нет в git | Откуда взять | Правило в `.gitignore` |
+|---|---|---|
+| `vendor\` (122 МБ и больше) | `python prepare_vendor.py` — шаг 3 | `vendor/*`, кроме `vendor\README.txt` |
+| `app\Пятница.exe` (8,2 МБ) | `python app\build_exe.py` — шаг 2, либо GitHub Releases | `*.exe` |
+| `output\*.exe` (готовый установщик) | компиляция Inno — шаг 4 | `output/` |
+| `app\data\` (модели Vosk, голоса, кэш) | скачиваются при первом запуске | `app/data/` |
+| `app\pyatnitsa_settings.json` | создаётся при первом запуске из `pyatnitsa_settings.example.json` | `app/pyatnitsa_settings.json` |
+
+После `git clone` проект **не запускается двойным щелчком** — сначала шаги 2 и 3.
+Так и задумано: клон весит меньше 5 МБ вместо 130.
+
 ---
 
 ## 2. Обязательный патч лаунчера (один раз)
