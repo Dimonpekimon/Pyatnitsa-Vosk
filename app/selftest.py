@@ -305,6 +305,37 @@ def main() -> int:
     check("имена команд в реестре уникальны",
           len({intent.name for intent in pyatnitsa_core.INTENTS}), len(pyatnitsa_core.INTENTS))
 
+    # ---------------- Коллизии фраз ----------------
+    # Главный сторож реестра: каждая формулировка обязана попадать в СВОЮ
+    # команду. Проверка ловит и новую фразу, которая перехватила старую, и
+    # старую, которую переписали «чтобы убрать коллизию». Виновата всегда
+    # новая фраза, поэтому чинят её, а не соседей.
+    section("Фразы не перехватывают друг друга")
+    collisions = {phrase: intent.name
+                  for intent in INTENTS for phrase in intent.aliases
+                  if pyatnitsa.match_intent(phrase)[0] is not intent}
+    check("фразы не перехватывают друг друга", collisions, {})
+    phrase_total = sum(len(intent.aliases) for intent in INTENTS)
+    check("реестр не потерял старые формулировки", phrase_total >= 1633, True)
+
+    # ---------------- A1: «что ты услышала» ----------------
+    section("A1: что ты услышала")
+    heard_assistant = Pyatnitsa(mode="text", enable_tts=False)
+    check("без реплик отвечает честно",
+          heard_assistant.process("что ты услышала", channel="api"),
+          "Пока ничего не слышала, сэр.")
+    heard_assistant.process("который час", channel="api")
+    check("называет фразу и команду",
+          heard_assistant.process("что ты услышала", channel="api"),
+          "Услышала: «который час». Команда: time.")
+    heard_assistant.brain.ask = lambda text, **kwargs: "потому что рассеивается"
+    heard_assistant.process("почему небо синее", channel="api")
+    check("без команды говорит, что ответила сама",
+          heard_assistant.process("что ты услышала", channel="api"),
+          "Услышала: «почему небо синее». Команды не нашла, ответила сама.")
+    check("«что ты сказала» не уходит в повтор ответа",
+          pyatnitsa.match_intent("что ты сказала")[0].name, "what_heard")
+
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
     check("есть сведения о системе", hasattr(actions.Actions, "system_info"), True)

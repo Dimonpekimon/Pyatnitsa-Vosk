@@ -183,6 +183,21 @@ class OrgHandlers:
             return "Мне пока нечего повторять, сэр."
         return self.last_response
 
+    def _h_what_heard(self, _raw, _alias) -> str:
+        """Что услышал микрофон и какой командой это оказалось.
+
+        Три состояния: фраза была и команда нашлась, фраза была и ушла
+        нейросети, фразы не было вовсе. Спрашивают всегда про предыдущую
+        реплику — текущая команда уже перезаписала бы поля.
+        """
+        heard = (getattr(self, "_prev_heard", "") or "").strip()
+        if not heard:
+            return "Пока ничего не слышала, сэр."
+        intent_name = (getattr(self, "_prev_intent", "") or "").strip()
+        if intent_name:
+            return f"Услышала: «{heard}». Команда: {intent_name}."
+        return f"Услышала: «{heard}». Команды не нашла, ответила сама."
+
     def _h_cancel_last_task(self, _raw, _alias) -> str:
         """Отменяет только самую недавно созданную задачу."""
         return self.scheduler.cancel_latest()
