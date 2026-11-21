@@ -36,7 +36,7 @@ from telegram_bot import TelegramBridge
 from tts import get_speaker
 from utils import (contains_word, from_en_layout, in_quiet_hours, log,
                    normalize_command_text,
-                   normalize_text,
+                   normalize_text, plural_ru,
                    stem_matches, stem_ru, warm_word_boundaries)
 from vision import Vision
 
@@ -925,6 +925,19 @@ _WEATHER_STOPWORDS = {
 #: «бай бай») задаётся отдельными длинными синонимами.
 WEAK_FAREWELLS = {"пока", "спать", "бай"}
 
+#: Цифры и десятки прописью — только для кода подтверждения. Общий
+#: ``words_to_number`` здесь не годится: он складывает подряд идущие числа
+#: («четыре восемь два один» -> 15), а код — это последовательность цифр.
+_PIN_UNITS = {
+    "ноль": 0, "нуль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3,
+    "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9,
+}
+_PIN_TENS = {
+    "десять": 10, "двадцать": 20, "тридцать": 30, "сорок": 40,
+    "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80,
+    "девяносто": 90,
+}
+
 
 def _serialized(method):
     """Один исполнитель для голоса, HTTP и Telegram; допускает вложенный handle/process."""
@@ -996,6 +1009,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         # про сам вопрос, поэтому текущая фраза их не перезаписывает.
         self._prev_heard = ""
         self._prev_intent = ""
+        # PIN на разрушительные команды: отложенная команда, счётчик неверных
+        # кодов и момент, до которого подтверждение заблокировано.
+        self._pending_guard = None
+        self._guard_fails = 0
+        self._guard_locked_until = 0.0
         self._llm_warned = False
         # Подписчики на выключение (API и окно): ядро не знает про сервер,
         # его регистрирует main.py через add_shutdown_hook().
@@ -1177,9 +1195,6 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         self._last_intent = ""
         self._last_heard_intent = ""
         text = self._strip_wake_word(raw.strip())
-        # Что услышала — даже если команды в этом нет. Для «что ты услышала»
-        # это и есть ответ: распознанный текст, а не догадка.
-        self._last_heard = text
         if not text:
             # Прозвучало (или напечатано) только обращение — команды нет.
             # Раньше пустая строка уходила в нейросеть, та ругалась «пустой
@@ -1188,18 +1203,39 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
             log("Прозвучало только обращение — команды нет.", "info")
             emit_message("user", raw.strip())
             return ResponseBank.get("wake_ack")
+        # Ждём код подтверждения — значит, следующая фраза это код. В журнал
+        # и в переписку она не попадает: код не должен оседать в логах.
+        if self._pending_guard is not None:
+            log("Ожидался код подтверждения — реплика скрыта в журнале.", "debug")
+            emit_message("user", "****")
+            emit_state("thinking")
+            return self._finish(self._guard_reply(text))
+        # Что услышала — даже если команды в этом нет. Для «что ты услышала»
+        # это и есть ответ: распознанный текст, а не догадка.
+        self._last_heard = text
         log(f"Вы: {text}", "info")
         emit_message("user", text)
         emit_state("thinking")
 
         parts = self._split_compound(text)
+        # Код спрашивается один раз на всю фразу, а не на каждую её часть:
+        # «выключи компьютер и почисти корзину» — это одно подтверждение.
+        if self._guard_needed(parts or [text]):
+            left = self._guard_lockout_left()
+            if left > 0:
+                return self._finish(f"Подтверждение заблокировано ещё на "
+                                    f"{self._lockout_minutes(left)} мин., сэр.")
+            return self._finish(self._guard_prompt(text, parts))
         if parts:
             log(f"Составная команда: {len(parts)} части.", "debug")
-            responses = [self._execute_single(part) for part in parts]
+            responses = [self._execute_single(part, guard=False) for part in parts]
             answer = " ".join(response for response in responses if response)
         else:
-            answer = self._execute_single(text)
+            answer = self._execute_single(text, guard=False)
+        return self._finish(answer)
 
+    def _finish(self, answer: str) -> str:
+        """Общий хвост обработки фразы: маркер тихого часа, состояние, ответ."""
         # В тихий час человек не слышит ответа и может решить, что ассистент
         # сломался. Короткий маркер в тексте это объясняет — и только в тексте:
         # отдельной репликой он разбудил бы ровно того, кого усыпляли.
@@ -1224,10 +1260,21 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
             self._attachments = []
         return answer, attachments
 
-    def _execute_single(self, text: str) -> str:
-        """Выполняет одну команду. Если она не распознана — передаёт вопрос модели."""
+    def _execute_single(self, text: str, guard: bool = True) -> str:
+        """Выполняет одну команду. Если она не распознана — передаёт вопрос модели.
+
+        ``guard=False`` — вызывающий уже проверил код на всю фразу целиком
+        (составная команда подтверждается один раз). Обработчики, которые
+        зовут этот метод сами (сценарии), оставляют проверку включённой.
+        """
         intent, alias = self.match_intent(text)
         if intent is not None:
+            if guard and self._guard_needed([text]):
+                left = self._guard_lockout_left()
+                if left > 0:
+                    return (f"Подтверждение заблокировано ещё на "
+                            f"{self._lockout_minutes(left)} мин., сэр.")
+                return self._guard_prompt(text)
             self._last_intent = intent.name
             self._last_heard_intent = intent.name
             handler = getattr(self, intent.handler, None)
@@ -1244,6 +1291,112 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
                     return result
                 log(f"Команда «{intent.name}» не дала результата — пробую LLM.", "debug")
         return self._ask_llm(text)
+
+    # ==================================================================
+    #  PIN НА РАЗРУШИТЕЛЬНЫЕ КОМАНДЫ
+    # ==================================================================
+    @staticmethod
+    def _guard_pin() -> str:
+        """Код из настроек без разделителей. Пустая строка — защиты нет."""
+        return re.sub(r"\D", "", str(getattr(config, "GUARD_PIN", "") or ""))
+
+    def _guard_needed(self, texts) -> bool:
+        """Требует ли код хоть одна часть фразы."""
+        if not self._guard_pin():
+            return False
+        guarded = set(getattr(config, "GUARD_INTENTS", []) or [])
+        for text in texts:
+            intent, _alias = self.match_intent(text)
+            if intent is not None and intent.name in guarded:
+                return True
+        return False
+
+    def _guard_prompt(self, text: str, parts=None) -> str:
+        """Откладывает команду и просит код."""
+        self._pending_guard = {
+            "text": text,
+            "parts": parts,
+            "deadline": time.monotonic() + float(config.GUARD_TIMEOUT_SEC),
+        }
+        return "Назовите код, сэр."
+
+    def _guard_lockout_left(self) -> float:
+        """Сколько секунд ещё нельзя подтверждать. 0 — можно."""
+        return max(0.0, self._guard_locked_until - time.monotonic())
+
+    @staticmethod
+    def _lockout_minutes(seconds: float) -> int:
+        """Остаток блокировки в минутах, но не «0 минут»."""
+        return max(1, int(round(seconds / 60)))
+
+    @staticmethod
+    def _pin_digits(text: str) -> str:
+        """Цифры кода из фразы: «четыре восемь два один» -> «4821».
+
+        Понимает и цифрами, и словами, и вперемешку; «сорок восемь двадцать
+        один» тоже даёт «4821». Всё, что не похоже на число, отбрасывается:
+        «код четыре восемь» — это код.
+        """
+        tokens = normalize_text(text).split()
+        groups: list = []
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token.isdigit():
+                groups.append(token)
+                index += 1
+                continue
+            if token in _PIN_TENS:
+                value = _PIN_TENS[token]
+                following = tokens[index + 1] if index + 1 < len(tokens) else ""
+                if following in _PIN_UNITS and _PIN_UNITS[following] < 10:
+                    value += _PIN_UNITS[following]
+                    index += 2
+                else:
+                    index += 1
+                groups.append(str(value))
+                continue
+            if token in _PIN_UNITS:
+                groups.append(str(_PIN_UNITS[token]))
+            index += 1
+        return "".join(groups)
+
+    def _guard_reply(self, text: str) -> str:
+        """Разбирает ответ на запрос кода: верный, неверный, просроченный."""
+        pending, self._pending_guard = self._pending_guard, None
+        if pending is None:
+            return ""
+        if time.monotonic() > pending["deadline"]:
+            self._guard_fails = 0
+            return "Время ожидания кода истекло, сэр. Команда отменена."
+        # Vosk отдаёт код словами: «четыре восемь два один» -> «4821».
+        digits = self._pin_digits(text)
+        if digits and digits == self._guard_pin():
+            self._guard_fails = 0
+            return self._run_guarded(pending)
+        self._guard_fails += 1
+        attempts = max(1, int(config.GUARD_MAX_ATTEMPTS))
+        if self._guard_fails >= attempts:
+            self._guard_fails = 0
+            self._guard_locked_until = (time.monotonic()
+                                        + float(config.GUARD_LOCKOUT_SEC))
+            minutes = self._lockout_minutes(float(config.GUARD_LOCKOUT_SEC))
+            return (f"Слишком много неверных попыток, сэр. "
+                    f"Подтверждение заблокировано на {minutes} минут.")
+        # Команда остаётся в ожидании: человек имеет право ошибиться кодом и
+        # назвать его снова, не повторяя всю фразу заново.
+        self._pending_guard = pending
+        left = attempts - self._guard_fails
+        word = plural_ru(left, "попытка", "попытки", "попыток")
+        return f"Неверный код, сэр. Осталось {left} {word}."
+
+    def _run_guarded(self, pending: dict) -> str:
+        """Выполняет подтверждённую фразу целиком."""
+        parts = pending.get("parts")
+        if parts:
+            responses = [self._execute_single(part, guard=False) for part in parts]
+            return " ".join(response for response in responses if response)
+        return self._execute_single(pending["text"], guard=False)
 
     # Разделители составных команд. Длинные варианты обязаны идти первыми,
     # иначе «и» разорвёт фразу раньше, чем «и потом».

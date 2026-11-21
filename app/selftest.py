@@ -452,6 +452,62 @@ def main() -> int:
     finally:
         config.NOTES_FILE = notes_state
 
+    # ---------------- A5: PIN на разрушительные команды ----------------
+    section("A5: код на разрушительные команды")
+    guard_state = (config.GUARD_PIN, list(config.GUARD_INTENTS))
+    try:
+        check("код прописью разбирается",
+              Pyatnitsa._pin_digits("четыре восемь два один"), "4821")
+        check("код десятками разбирается",
+              Pyatnitsa._pin_digits("сорок восемь двадцать один"), "4821")
+        check("код цифрами разбирается", Pyatnitsa._pin_digits("код 4821"), "4821")
+        # Пустой код — защиты нет: поведение обязано остаться прежним.
+        config.GUARD_PIN = ""
+        free = Pyatnitsa(mode="text", enable_tts=False)
+        free.actions.shutdown = lambda: "ВЫКЛЮЧАЮ"
+        check("без кода команда выполняется сразу",
+              free.process("выключи компьютер", channel="api"), "ВЫКЛЮЧАЮ")
+
+        config.GUARD_PIN = "4821"
+        guarded = Pyatnitsa(mode="text", enable_tts=False)
+        guarded.actions.shutdown = lambda: "ВЫКЛЮЧАЮ"
+        guarded.actions.empty_trash = lambda: "КОРЗИНА"
+        check("с кодом команда ждёт подтверждения",
+              guarded.process("выключи компьютер", channel="api"), "Назовите код, сэр.")
+        check("неверный код считается",
+              guarded.process("один два три четыре", channel="api"),
+              "Неверный код, сэр. Осталось 2 попытки.")
+        check("верный код выполняет отложенную команду",
+              guarded.process("четыре восемь два один", channel="api"), "ВЫКЛЮЧАЮ")
+        check("после выполнения ожидание снято", guarded._pending_guard, None)
+        check("код не попал в «что ты услышала»",
+              "4821" in (guarded._last_heard or ""), False)
+        check("«отмени выключение» проходит без кода",
+              "отмен" in guarded.process("отмена выключения", channel="api").lower(), True)
+
+        lock = Pyatnitsa(mode="text", enable_tts=False)
+        lock.actions.shutdown = lambda: "ВЫКЛЮЧАЮ"
+        lock.process("выключи компьютер", channel="api")
+        for _attempt in range(3):
+            last = lock.process("один два", channel="api")
+        check("три неверных кода — блокировка",
+              last.startswith("Слишком много неверных попыток"), True)
+        check("блокировка называет срок", "5 минут" in last, True)
+        blocked = lock.process("выключи компьютер", channel="api")
+        check("в блокировке команда не выполняется",
+              blocked.startswith("Подтверждение заблокировано"), True)
+
+        compound = Pyatnitsa(mode="text", enable_tts=False)
+        compound.actions.shutdown = lambda: "ВЫКЛЮЧАЮ"
+        compound.actions.empty_trash = lambda: "КОРЗИНА"
+        check("составная команда просит код один раз",
+              compound.process("выключи компьютер и почисти корзину", channel="api"),
+              "Назовите код, сэр.")
+        check("после кода выполняются все части",
+              compound.process("4821", channel="api"), "ВЫКЛЮЧАЮ КОРЗИНА")
+    finally:
+        config.GUARD_PIN, config.GUARD_INTENTS = guard_state
+
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
     check("есть сведения о системе", hasattr(actions.Actions, "system_info"), True)

@@ -26,6 +26,18 @@
   "QUIET_HOURS_ENABLED": false,
   "QUIET_HOURS": "23:00-08:00",
   "QUIET_HOURS_ALLOW_WAKE_ACK": false,
+  "_guard_комментарий": "PIN на разрушительные команды (выключение, перезагрузка, корзина, сон, монитор). Пусто — защиты нет. Код хранится здесь открытым текстом: это защита от чужого голоса в комнате, а не от доступа к файлу настроек. Три неверных кода — пауза 5 минут.",
+  "GUARD_PIN": "",
+  "GUARD_INTENTS": [
+    "shutdown",
+    "reboot",
+    "trash",
+    "sleep_mode",
+    "monitor_off"
+  ],
+  "GUARD_TIMEOUT_SEC": 30.0,
+  "GUARD_MAX_ATTEMPTS": 3,
+  "GUARD_LOCKOUT_SEC": 300.0,
   "LOG_MAX_BYTES": 1000000,
   "LOG_BACKUP_COUNT": 3,
   "VOSK_MODEL_NAME": "vosk-model-small-ru-0.22",

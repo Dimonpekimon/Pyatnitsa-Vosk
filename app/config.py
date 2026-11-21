@@ -94,6 +94,23 @@ QUIET_HOURS = "23:00-08:00"         # интервал тишины (локал�
 QUIET_HOURS_ALLOW_WAKE_ACK = False
 
 # =====================================================================
+#  PIN НА РАЗРУШИТЕЛЬНЫЕ КОМАНДЫ
+# =====================================================================
+# «Выключи компьютер» может сказать кто угодно в комнате. Если GUARD_PIN
+# задан, перечисленные команды выполняются только после кода, названного
+# голосом или напечатанного. Пустой GUARD_PIN — защита выключена, поведение
+# не меняется.
+#
+# Код лежит в pyatnitsa_settings.json открытым текстом. Это защита от
+# случайности и от чужого голоса в комнате, а не от человека с доступом к
+# файлу настроек: хеширование здесь создавало бы ложное чувство защиты.
+GUARD_PIN = ""                      # "" — выключено; "4821" — включено
+GUARD_INTENTS = ["shutdown", "reboot", "trash", "sleep_mode", "monitor_off"]
+GUARD_TIMEOUT_SEC = 30.0            # сколько ждать код после запроса
+GUARD_MAX_ATTEMPTS = 3              # неверных кодов до блокировки
+GUARD_LOCKOUT_SEC = 300.0           # пауза после исчерпания попыток
+
+# =====================================================================
 #  АУДИО / VAD
 # =====================================================================
 SAMPLE_RATE = 16000
@@ -330,6 +347,8 @@ _TUNABLE = [
     "DEFAULT_INPUT_MODE", "ENABLE_TTS", "WAKE_WORD_REQUIRED", "VERBOSE",
     "BACKGROUND_MODE", "LOG_TO_FILE", "LOG_MAX_BYTES", "LOG_BACKUP_COUNT", "THINKING_FILLER",
     "QUIET_HOURS_ENABLED", "QUIET_HOURS", "QUIET_HOURS_ALLOW_WAKE_ACK",
+    "GUARD_PIN", "GUARD_INTENTS", "GUARD_TIMEOUT_SEC", "GUARD_MAX_ATTEMPTS",
+    "GUARD_LOCKOUT_SEC",
     "SAMPLE_RATE", "CHANNELS", "CHUNK_MS", "WAKE_WINDOW_SEC", "MAX_COMMAND_SEC",
     "SILENCE_SEC", "MIN_SPEECH_SEC", "VAD_RMS_THRESHOLD", "MIC_CALIBRATION_SEC",
     "MIC_CLEAR_GUARD", "WAKE_WORDS", "WAKE_WORD_CUTOFF", "WAKE_SILENCE_SEC",
