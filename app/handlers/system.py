@@ -7,6 +7,15 @@
 
 from __future__ import annotations
 
+import config
+from utils import in_quiet_hours, normalize_text
+
+#: Фразы, которыми тихий режим снимают. Всё остальное, что попало в этот
+#: интент, режим включает: «тихий режим» вслух — это просьба замолчать, а не
+#: вопрос «включён ли он».
+_QUIET_OFF = ("верни голос", "включи озвучку", "выключи тихий режим",
+              "отключи тихий режим", "верни звук")
+
 
 class SystemHandlers:
     # ==================================================================
@@ -98,6 +107,25 @@ class SystemHandlers:
 
     def _h_monitor_off(self, _raw, _alias) -> str:
         return self.actions.monitor_off()
+
+    def _h_quiet_hours(self, raw, _alias) -> str:
+        """Тихий режим: включить, снять или рассказать о текущем состоянии.
+
+        Режим живёт в памяти до перезапуска: он про «сейчас ночь», а не про
+        постоянную настройку. Постоянный интервал задаётся в
+        ``pyatnitsa_settings.json`` (QUIET_HOURS_ENABLED / QUIET_HOURS).
+        """
+        text = normalize_text(raw)
+        if any(marker in text for marker in _QUIET_OFF):
+            config.QUIET_HOURS_ENABLED = False
+            return "Тихий режим выключен, сэр. Говорю вслух."
+        config.QUIET_HOURS_ENABLED = True
+        span = config.QUIET_HOURS
+        if in_quiet_hours():
+            return (f"Тихий режим включён, сэр: {span}. Сейчас как раз тихо — "
+                    "ответы идут в окно и в Telegram.")
+        return (f"Тихий режим включён, сэр: {span}. Сейчас время не попадает "
+                "в интервал, так что голос ещё звучит.")
 
     def _h_sleep_mode(self, _raw, _alias) -> str:
         return self.actions.sleep_mode()

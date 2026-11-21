@@ -34,7 +34,8 @@ from scheduler import Scheduler
 from speech import Listener, SpeechError
 from telegram_bot import TelegramBridge
 from tts import get_speaker
-from utils import (contains_word, from_en_layout, log, normalize_command_text,
+from utils import (contains_word, from_en_layout, in_quiet_hours, log,
+                   normalize_command_text,
                    normalize_text,
                    stem_matches, stem_ru, warm_word_boundaries)
 from vision import Vision
@@ -657,6 +658,16 @@ INTENTS = [
                           "усыпи систему", "уложи компьютер спать",
                           "переведи пк в сон", "режим сна включи",
                           "переведи в сон компьютер"], "_h_sleep_mode"),
+    # Тихие часы: звук выключен, ответы остаются в окне и Telegram. Команда
+    # включает режим на месте и рассказывает, какой интервал задан.
+    Intent("quiet_hours", ["тихие часы", "не беспокоить", "выключи голос до утра",
+                           "режим тишины", "можно не говорить вслух",
+                           "замолчи до утра", "включи тихий режим",
+                           "отключи озвучку", "тихий режим", "не говори ночью",
+                           "пусть будет тихо", "выключи звук на ночь",
+                           "верни голос", "включи озвучку",
+                           "выключи тихий режим", "отключи тихий режим"],
+           "_h_quiet_hours", example="тихий режим"),
 
     Intent("random_choice", ["брось кубик", "подбрось монетку", "брось монетку",
                              "кинь монетку", "брось монету", "подбрось монету",
@@ -1161,6 +1172,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         else:
             answer = self._execute_single(text)
 
+        # В тихий час человек не слышит ответа и может решить, что ассистент
+        # сломался. Короткий маркер в тексте это объясняет — и только в тексте:
+        # отдельной репликой он разбудил бы ровно того, кого усыпляли.
+        if answer and in_quiet_hours() and "тихий режим" not in answer.lower():
+            answer += " (тихий режим)"
         self.last_response = answer
         # Если ответ уже озвучивается, состояние «говорит» выставит поток озвучки.
         if not self.speaker.busy:
@@ -1879,7 +1895,10 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         """
         if not config.WAKE_ACK_ENABLED:
             return
-        self.speaker.say(ResponseBank.get("wake_ack"))
+        # В тихий час отклик разрешён отдельной настройкой: без него человек не
+        # понимает, услышала ли его ассистент вообще.
+        self.speaker.say(ResponseBank.get("wake_ack"),
+                         force=bool(config.QUIET_HOURS_ALLOW_WAKE_ACK))
 
     def _next_utterance(self) -> str:
         """Один шаг разговора: обращение -> (отклик) -> команда.

@@ -34,7 +34,7 @@ import config
 import tone
 import voices
 from events import emit_level, emit_message, emit_state
-from utils import log
+from utils import in_quiet_hours, log
 
 try:
     import numpy as np
@@ -560,27 +560,42 @@ class Speaker:
         self._thread = threading.Thread(target=self._worker, name="tts", daemon=True)
         self._thread.start()
 
-    def say(self, text: str, *, block: bool = False, publish: bool = True) -> None:
+    def say(self, text: str, *, block: bool = False, publish: bool = True,
+            force: bool = False) -> bool:
         """Ставит фразу в очередь. При block=True ждёт окончания озвучки.
 
         ``publish=False`` подавляет только транскрипт в интерфейсе
         (``emit_message``) — нужен для озвучки правок из веб-UI, чтобы реплика
         не появлялась в диалоге дважды. Эпоху отмены метод не трогает.
+
+        ``force=True`` обходит тихие часы — этим пользуется только отклик на
+        обращение, если владелец разрешил его отдельно.
+
+        Возвращает False, если фраза не попала в очередь: текст уже показан в
+        окне, но вслух ничего не будет. Раньше метод не возвращал ничего, и
+        вызывающий код не мог отличить «сказала» от «промолчала».
         """
         if not text:
-            return
+            return False
         text = " ".join(str(text).split())
         if not text:
-            return
+            return False
+        # Тихие часы проверяем до очереди: ответ уже ушёл событием в окно и
+        # Telegram, поэтому глушим только звук. Никаких других правок в TTS.
+        if not force and in_quiet_hours():
+            log("Тихие часы: озвучка подавлена.", "debug")
+            if publish:
+                emit_message("assistant", text)
+            return False
         if not self.enabled:
             log(f"{config.ASSISTANT_NAME} (текст): {text}", "info")
             if publish:
                 emit_message("assistant", text)
-            return
+            return False
         with self._lock:
             if self._closing:
                 log("Озвучка выключена — фраза не поставлена в очередь.", "debug")
-                return
+                return False
             if not self._running:
                 self._start_locked()
             self._queue.put((self._generation, text, publish))
@@ -589,6 +604,7 @@ class Speaker:
         emit_state("speaking")
         if block:
             self.wait_until_done()
+        return True
 
     @property
     def busy(self) -> bool:

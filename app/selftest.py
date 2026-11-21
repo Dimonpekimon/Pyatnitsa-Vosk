@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +41,8 @@ from actions import (
 from pyatnitsa_core import INTENTS, Pyatnitsa
 from responses import ResponseBank
 from speech import Listener
-from utils import (CalcError, normalize_command_text, plural_ru, safe_calculate,
+from utils import (CalcError, in_quiet_hours, normalize_command_text,
+                   parse_quiet_span, plural_ru, safe_calculate,
                    stem_matches, stem_ru)
 
 PASSED = 0
@@ -335,6 +337,50 @@ def main() -> int:
           "Услышала: «почему небо синее». Команды не нашла, ответила сама.")
     check("«что ты сказала» не уходит в повтор ответа",
           pyatnitsa.match_intent("что ты сказала")[0].name, "what_heard")
+
+    # ---------------- A2: тихие часы ----------------
+    section("A2: тихие часы")
+    check("интервал через полночь разобран",
+          parse_quiet_span("23:00-08:00"), ((23, 0), (8, 0)))
+    check("битый интервал не разбирается", parse_quiet_span("23-8"), None)
+    check("битый интервал не глушит ассистента",
+          parse_quiet_span("битое"), None)
+    quiet_state = (config.QUIET_HOURS_ENABLED, config.QUIET_HOURS)
+    try:
+        config.QUIET_HOURS_ENABLED = True
+        config.QUIET_HOURS = "23:00-08:00"
+        check("23:30 — тихо", in_quiet_hours(datetime(2026, 11, 21, 23, 30)), True)
+        check("12:00 — не тихо", in_quiet_hours(datetime(2026, 11, 21, 12, 0)), False)
+        config.QUIET_HOURS = "22:00-06:00"
+        check("02:00 при интервале 22:00-06:00 — тихо",
+              in_quiet_hours(datetime(2026, 11, 21, 2, 0)), True)
+        config.QUIET_HOURS = "08:00-08:00"
+        check("пустой интервал не глушит",
+              in_quiet_hours(datetime(2026, 11, 21, 8, 0)), False)
+        config.QUIET_HOURS = "23:00-08:00"
+        # Для проверок «прямо сейчас» нужен интервал, накрывающий текущее
+        # время: тест не должен зависеть от того, когда его запустили.
+        config.QUIET_HOURS = "00:00-23:59"
+        quiet_reply = pyatnitsa.process("который час", channel="api")
+        check("в тихий час ответ помечен", quiet_reply.endswith("(тихий режим)"), True)
+        # Поток озвучки намеренно не поднимаем (_running=True): проверяем
+        # только решение say, а не звук в колонках.
+        quiet_speaker = tts.Speaker(enabled=True)
+        quiet_speaker._running = True
+        check("в тихий час озвучка подавлена",
+              quiet_speaker.say("проверка"), False)
+        check("озвучку можно вернуть принудительно",
+              quiet_speaker.say("проверка", force=True), True)
+    finally:
+        config.QUIET_HOURS_ENABLED, config.QUIET_HOURS = quiet_state
+    check("тихий режим выключен по умолчанию", quiet_state[0], False)
+    quiet_assistant = Pyatnitsa(mode="text", enable_tts=False)
+    check("«верни голос» снимает режим",
+          "выключен" in quiet_assistant.process("верни голос", channel="api"), True)
+    check("режим действительно снят", config.QUIET_HOURS_ENABLED, False)
+    check("«тихий режим» включает режим",
+          "включён" in quiet_assistant.process("тихий режим", channel="api"), True)
+    config.QUIET_HOURS_ENABLED = False
 
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")

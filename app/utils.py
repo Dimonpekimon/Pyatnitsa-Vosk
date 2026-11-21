@@ -160,6 +160,54 @@ def write_json(path: Path, data) -> bool:
 
 
 # =====================================================================
+#  ТИХИЕ ЧАСЫ
+# =====================================================================
+#: Разбор интервала «HH:MM-HH:MM». Двоеточие обязательно: «23-8» — это не
+#: время, а опечатка, и молча подставлять туда часы нельзя.
+_QUIET_SPAN_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
+
+
+def parse_quiet_span(value) -> tuple | None:
+    """Разбирает «23:00-08:00» в ``((23, 0), (8, 0))``. None — значение битое."""
+    match = _QUIET_SPAN_RE.match(str(value or ""))
+    if not match:
+        return None
+    start_h, start_m, end_h, end_m = (int(part) for part in match.groups())
+    if not (0 <= start_h <= 23 and 0 <= end_h <= 23
+            and 0 <= start_m <= 59 and 0 <= end_m <= 59):
+        return None
+    return (start_h, start_m), (end_h, end_m)
+
+
+def in_quiet_hours(now: datetime | None = None) -> bool:
+    """Идёт ли сейчас интервал тишины.
+
+    Переход через полночь — норма, а не ошибка: «23:00-08:00» означает
+    «позже 23:00 ИЛИ раньше 08:00». Битое значение настройки не должно
+    случайно глушить ассистента навсегда, поэтому оно считается выключенным
+    режимом и один раз попадает в журнал предупреждением.
+    """
+    if not getattr(config, "QUIET_HOURS_ENABLED", False):
+        return False
+    span = parse_quiet_span(getattr(config, "QUIET_HOURS", ""))
+    if span is None:
+        log(f"Тихие часы: не разобрал интервал «{getattr(config, 'QUIET_HOURS', '')}» "
+            "— режим считается выключенным.", "warn")
+        return False
+    (start_h, start_m), (end_h, end_m) = span
+    moment = now or datetime.now()
+    minutes = moment.hour * 60 + moment.minute
+    start = start_h * 60 + start_m
+    end = end_h * 60 + end_m
+    if start == end:
+        # Пустой интервал: «08:00-08:00» — это не сутки тишины.
+        return False
+    if start < end:
+        return start <= minutes < end
+    return minutes >= start or minutes < end
+
+
+# =====================================================================
 #  ТЕКСТ
 # =====================================================================
 _PUNCT_RE = re.compile(r"[^\w\s+\-*/^().,=]", re.UNICODE)

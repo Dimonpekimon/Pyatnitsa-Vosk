@@ -81,6 +81,19 @@ LOG_BACKUP_COUNT = 3                # сколько архивов .1 ... .N х
 THINKING_FILLER = True              # говорить «секунду, сэр» перед сетевыми командами
 
 # =====================================================================
+#  ТИХИЕ ЧАСЫ
+# =====================================================================
+# В интервале тихих часов ассистент не говорит вслух: ответ остаётся в окне,
+# в Telegram и в журнале, но динамики молчат. Иначе «напомни в 23:40» будило
+# всю квартиру. Интервал задаётся как «HH:MM-HH:MM»; переход через полночь —
+# обычное дело, а не ошибка.
+QUIET_HOURS_ENABLED = False         # режим выключен, пока его не включат
+QUIET_HOURS = "23:00-08:00"         # интервал тишины (локальное время)
+# Отклик «Да, сэр?» на обращение — единственное, что можно разрешить в тихий
+# час: без него непонятно, услышала ли она вообще.
+QUIET_HOURS_ALLOW_WAKE_ACK = False
+
+# =====================================================================
 #  АУДИО / VAD
 # =====================================================================
 SAMPLE_RATE = 16000
@@ -316,6 +329,7 @@ _TUNABLE = [
     "ASSISTANT_NAME",
     "DEFAULT_INPUT_MODE", "ENABLE_TTS", "WAKE_WORD_REQUIRED", "VERBOSE",
     "BACKGROUND_MODE", "LOG_TO_FILE", "LOG_MAX_BYTES", "LOG_BACKUP_COUNT", "THINKING_FILLER",
+    "QUIET_HOURS_ENABLED", "QUIET_HOURS", "QUIET_HOURS_ALLOW_WAKE_ACK",
     "SAMPLE_RATE", "CHANNELS", "CHUNK_MS", "WAKE_WINDOW_SEC", "MAX_COMMAND_SEC",
     "SILENCE_SEC", "MIN_SPEECH_SEC", "VAD_RMS_THRESHOLD", "MIC_CALIBRATION_SEC",
     "MIC_CLEAR_GUARD", "WAKE_WORDS", "WAKE_WORD_CUTOFF", "WAKE_SILENCE_SEC",
