@@ -382,6 +382,29 @@ def main() -> int:
           "включён" in quiet_assistant.process("тихий режим", channel="api"), True)
     config.QUIET_HOURS_ENABLED = False
 
+    # ---------------- A3: окно по имени ----------------
+    section("A3: переключение окна по имени")
+    window_actions = actions.Actions()
+    fake_windows = [(11, "Google Chrome"), (22, "Telegram — Иван"),
+                    (33, "Новая вкладка - Google Chrome")]
+    activated: list = []
+    window_actions._window_handles = lambda: fake_windows
+    window_actions._activate_window = lambda hwnd: activated.append(hwnd) or True
+    check("«хром» находит окно Chrome",
+          window_actions.focus_window("хром"), "Вывела вперёд: «Google Chrome».")
+    check("активировано именно найденное окно", activated, [11])
+    check("«телеграм» находит окно Telegram",
+          window_actions.focus_window("телеграм"), "Вывела вперёд: «Telegram — Иван».")
+    refusal = window_actions.focus_window("абракадабра")
+    check("неизвестное имя — отказ, а не Alt-Tab",
+          refusal.startswith("Не вижу окна с «абракадабра»"), True)
+    check("в отказе перечислены открытые окна", "Telegram — Иван" in refusal, True)
+    window_actions._activate_window = lambda hwnd: False
+    check("отказ Windows не выдаётся за успех",
+          window_actions.focus_window("хром").startswith("Не смогла вывести окно"), True)
+    check("«переключи окно» остаётся Alt-Tab",
+          pyatnitsa.match_intent("переключи окно")[0].name, "switch_app")
+
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
     check("есть сведения о системе", hasattr(actions.Actions, "system_info"), True)

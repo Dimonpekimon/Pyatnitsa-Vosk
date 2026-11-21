@@ -17,6 +17,7 @@ import socket
 import subprocess
 import threading
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import config
@@ -148,6 +149,116 @@ class SystemMixin:
             _fail("окна", f"Ошибка переключения окна: {exc}")
             return "Не удалось переключить окно."
 
+    # ---------------- ОКНО ПО ИМЕНИ ----------------
+    #: Порог похожести заголовка. 0.6 — «хром» находит «Google Chrome», но
+    #: «абракадабра» не цепляется за первое попавшееся окно.
+    FOCUS_MIN_RATIO = 0.6
+
+    #: Русское название -> как оно выглядит в заголовке окна. Без этого
+    #: «переключись на хром» не находил бы «Google Chrome».
+    _WINDOW_SYNONYMS = {
+        "хром": ("chrome", "хром"),
+        "хромум": ("chromium",),
+        "браузер": ("chrome", "firefox", "edge", "opera", "brave", "яндекс"),
+        "телеграм": ("telegram", "телеграм"),
+        "телеграмм": ("telegram",),
+        "телега": ("telegram",),
+        "дискорд": ("discord", "дискорд"),
+        "ютуб": ("youtube", "ютуб"),
+        "стим": ("steam", "стим"),
+        "проводник": ("проводник", "explorer"),
+        "вскод": ("visual studio code", "code"),
+        "код": ("visual studio code", "code"),
+        "блокнот": ("блокнот", "notepad"),
+        "калькулятор": ("калькулятор", "calculator"),
+        "музыка": ("spotify", "music", "музыка", "яндекс музыка"),
+        "спотифай": ("spotify",),
+        "игра": ("game", "игра", "steam"),
+        "параметры": ("параметры", "settings"),
+    }
+
+    @classmethod
+    def _title_ratio(cls, needle: str, title: str) -> float:
+        """Насколько заголовок окна похож на названное имя (0..1)."""
+        variants = cls._WINDOW_SYNONYMS.get(needle, ())
+        best = 0.0
+        for variant in (needle, *variants):
+            if not variant:
+                continue
+            if variant in title:
+                return 1.0
+            best = max(best, SequenceMatcher(None, variant, title).ratio())
+        return best
+
+    def focus_window(self, name: str) -> str:
+        """Выводит вперёд окно по названию программы.
+
+        Alt-Tab переключает «куда попало», поэтому имя сопоставляется с
+        заголовками открытых окон: сначала по подстроке, затем по похожести.
+        Если окно не нашлось — честный отказ со списком того, что открыто.
+        """
+        needle = normalize_text(name)
+        if not needle:
+            return "Какое окно вывести вперёд, сэр?"
+        windows = self._window_handles()
+        if not windows:
+            return "Открытых окон не вижу, сэр."
+        best = None
+        for hwnd, title in windows:
+            ratio = self._title_ratio(needle, normalize_text(title))
+            if ratio >= self.FOCUS_MIN_RATIO and (best is None or ratio > best[0]):
+                best = (ratio, hwnd, title)
+        if best is None:
+            listing = ", ".join(f"«{self._shorten(title, 40)}»"
+                                for _hwnd, title in windows[:5])
+            return f"Не вижу окна с «{name}». Открытые: {listing}."
+        _ratio, hwnd, title = best
+        if not self._activate_window(hwnd):
+            return f"Не смогла вывести окно «{self._shorten(title, 40)}», сэр."
+        return f"Вывела вперёд: «{self._shorten(title, 40)}»."
+
+    @staticmethod
+    def _activate_window(hwnd) -> bool:
+        """ShowWindow + SetForegroundWindow, при отказе — через AttachThreadInput.
+
+        Windows не даёт менять фокус «чужому» потоку: SetForegroundWindow
+        возвращает 0 и мигает кнопка на панели задач. Присоединяемся к потоку
+        активного окна, пробуем снова и повторяем через 120 мс — этого хватает
+        UWP-приложениям (Калькулятор, Параметры), которые поднимаются не с
+        первого раза.
+        """
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+        except Exception as exc:  # noqa: BLE001
+            _fail("окна", f"Окна недоступны: {exc}")
+            return False
+
+        SW_RESTORE = 9
+        for attempt in range(2):
+            try:
+                user32.ShowWindow(hwnd, SW_RESTORE)
+                if user32.SetForegroundWindow(hwnd):
+                    return True
+                foreground = user32.GetForegroundWindow()
+                foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
+                own_thread = kernel32.GetCurrentThreadId()
+                attached = bool(user32.AttachThreadInput(own_thread, foreground_thread, True))
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(own_thread, foreground_thread, False)
+                if user32.GetForegroundWindow() == hwnd:
+                    return True
+            except Exception as exc:  # noqa: BLE001
+                _fail("окна", f"Не удалось вывести окно: {exc}")
+                return False
+            if attempt == 0:
+                time.sleep(0.12)
+        return False
+
     def _foreground_window(self):
         import win32gui
         return win32gui.GetForegroundWindow()
@@ -249,11 +360,12 @@ class SystemMixin:
         return f"{int(megabytes)} МБ"
 
     @staticmethod
-    def _window_titles() -> list:
-        """Заголовки видимых окон в Z-порядке: сверху активное.
+    def _window_handles() -> list:
+        """Пары ``(hwnd, заголовок)`` видимых окон в Z-порядке.
 
         ``EnumWindows`` идёт от верхнего окна вниз, поэтому первым в списке
-        оказывается то, что человек видит перед собой.
+        оказывается то, что человек видит перед собой. Дескриптор нужен
+        :meth:`focus_window`: по одному заголовку окно не активировать.
         """
         try:
             user32 = ctypes.windll.user32
@@ -261,7 +373,8 @@ class SystemMixin:
             _fail("окна", f"Окна недоступны: {exc}")
             return []
 
-        titles: list = []
+        found: list = []
+        seen: set = set()
         prototype = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
         def collect(hwnd, _lparam):
@@ -273,15 +386,21 @@ class SystemMixin:
             buffer = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buffer, length + 1)
             title = " ".join((buffer.value or "").split())
-            if title and title not in titles:
-                titles.append(title)
+            if title and title not in seen:
+                seen.add(title)
+                found.append((int(hwnd), title))
             return True
 
         try:
             user32.EnumWindows(prototype(collect), 0)
         except Exception as exc:  # noqa: BLE001
             _fail("окна", f"Ошибка перечисления окон: {exc}")
-        return titles
+        return found
+
+    @classmethod
+    def _window_titles(cls) -> list:
+        """Заголовки видимых окон в Z-порядке: сверху активное."""
+        return [title for _hwnd, title in cls._window_handles()]
 
     @staticmethod
     def foreground_title() -> str:

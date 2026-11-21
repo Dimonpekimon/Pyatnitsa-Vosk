@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+
 import config
 from utils import in_quiet_hours, normalize_text
 
@@ -71,6 +73,27 @@ class SystemHandlers:
     # ==================================================================
     def _h_switch_app(self, _raw, _alias) -> str:
         return self.actions.switch_window()
+
+    #: Служебные части фразы «переключись на …». Длинные варианты идут первыми:
+    #: иначе «переключись на» съест «переключись на окно».
+    _FOCUS_ALIASES = ("переключись на окно", "переключись на",
+                      "переключи на окно", "переключи на",
+                      "перейди в окно", "перейди в",
+                      "активируй окно", "активируй",
+                      "открой окно", "сделай активным окно", "сделай активным",
+                      "выведи вперёд окно", "выведи вперёд", "выведи окно",
+                      "выведи", "покажи окно", "разверни окно", "подними окно",
+                      "фокус на", "фокус")
+
+    def _h_focus_window(self, raw, _alias) -> str:
+        """«Переключись на хром» — активирует окно по названию программы."""
+        name = self._strip_aliases(raw, self._FOCUS_ALIASES)
+        # Предлог остаётся, когда он был отдельным словом: «фокус на код» ->
+        # «на код» после снятия «фокус».
+        name = re.sub(r"^(?:на|в|во|с|к|ко)\s+", "", name).strip(" ,.-")
+        if not name:
+            return "Какое окно вывести вперёд, сэр?"
+        return self.actions.focus_window(name)
 
     def _h_list_windows(self, _raw, _alias) -> str:
         return self.actions.list_windows()
