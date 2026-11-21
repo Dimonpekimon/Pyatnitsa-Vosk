@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 import scenarios
+import updates
 from actions import CalcError, calculate, parse_duration
 from brain import BrainUnavailable
 from events import emit_ui
@@ -361,3 +362,15 @@ class OrgHandlers:
             parts.append(f"{name} — {count} {word}")
         return (f"Сценарии, сэр: {'; '.join(parts)}. "
                 f"Правятся в {scenarios.scenarios_file()}.")
+
+    # ==================================================================
+    #  ПРОВЕРКА ОБНОВЛЕНИЙ
+    # ==================================================================
+    def _h_check_updates(self, _raw, _alias) -> str:
+        """«Какая у тебя версия»: текущая, последняя и ссылка на релиз.
+
+        Только информация: ни скачивания, ни самозамены exe. Сеть спрашивается
+        с таймаутом 5 секунд и кэшем на сутки — анонимный GitHub API даёт
+        60 запросов в час, и повторные вопросы не должны его исчерпывать.
+        """
+        return updates.check()

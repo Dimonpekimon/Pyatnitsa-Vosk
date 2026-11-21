@@ -61,6 +61,8 @@ NOTES_FILE = DATA_DIR / "notes.txt"
 REMINDERS_FILE = DATA_DIR / "reminders.json"
 #: Сценарии «работа»/«кино»: имя и набор команд. Файл создаётся с примерами.
 SCENARIOS_FILE = DATA_DIR / "scenarios.json"
+#: Кэш ответа GitHub о последнем релизе: анонимный API даёт 60 запросов в час.
+UPDATE_CHECK_FILE = DATA_DIR / "update_check.json"
 
 for _d in (DATA_DIR, CACHE_DIR, MODELS_DIR, VOICES_DIR):
     try:
@@ -371,14 +373,15 @@ _TUNABLE = [
     "LLM_PROVIDER", "LLM_API_BASE", "LLM_API_KEY", "LLM_MODEL",
     "WEB_SEARCH_RESULTS", "LLM_OFFLINE_WEB_FALLBACK", "WEATHER_DEFAULT_CITY", "WEATHER_DEADLINE",
     "OCR_LANGUAGE", "SCREENSHOT_DIR", "COMMANDS_FILE", "PROCESS_TITLE",
-    "SCENARIOS_FILE",
+    "SCENARIOS_FILE", "UPDATE_CHECK_FILE",
     "API_HOST", "API_PORT",
     "TELEGRAM_ENABLED", "TELEGRAM_TOKEN", "TELEGRAM_ALLOWED_USERS",
     "TELEGRAM_NOTIFY_ON_START", "APPS",
 ]
 
 _STRING_PATHS = {"PIPER_MODEL", "SCREENSHOT_DIR", "NOTES_FILE", "REMINDERS_FILE",
-                 "COMMANDS_FILE", "VOSK_MODEL_PATH", "SCENARIOS_FILE"}
+                 "COMMANDS_FILE", "VOSK_MODEL_PATH", "SCENARIOS_FILE",
+                 "UPDATE_CHECK_FILE"}
 
 
 def _load_settings() -> dict:

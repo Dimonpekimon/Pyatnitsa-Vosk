@@ -30,6 +30,7 @@ import speech
 import telegram_bot
 import tone
 import tts
+import updates
 import voices
 import api
 from actions import (
@@ -806,6 +807,83 @@ def main() -> int:
               f"Сценариев пока нет, сэр. Файл {config.SCENARIOS_FILE} пуст.")
     finally:
         config.SCENARIOS_FILE = scenarios_state
+
+    # ---------------- C2: проверка обновлений ----------------
+    section("C2: проверка обновлений")
+    check("версия сравнивается по числам, а не по строкам",
+          updates.compare_versions("3.10.0", "3.9.0"), 1)
+    check("старая версия младше", updates.compare_versions("3.6.0", "3.7.0"), -1)
+    check("хвостовой ноль не делает версию новее",
+          updates.compare_versions("3.6", "3.6.0"), 0)
+    check("префикс «v» не мешает", updates.compare_versions("v3.7.0", "3.6.0"), 1)
+    check("версия раскладывается на числа",
+          updates.version_tuple("v3.7.1"), (3, 7, 1))
+    check("мусор не ломает сравнение", updates.compare_versions("", "3.7.0"), 0)
+
+    update_state = (config.UPDATE_CHECK_FILE, config.APP_VERSION)
+    update_dir = Path(tempfile.mkdtemp(prefix="pyatnitsa-updates-"))
+    try:
+        config.UPDATE_CHECK_FILE = update_dir / "update_check.json"
+        config.APP_VERSION = "3.6.0"
+        calls: list = []
+        original_fetch = updates._fetch_release
+
+        def fake_fetch(release):
+            def fetch():
+                calls.append(release)
+                return release
+            return fetch
+
+        # Сеть в самопроверке недоступна и непредсказуема — подменяем запрос.
+        updates._fetch_release = fake_fetch(
+            {"version": "3.7.0", "url": "https://example.org/v3.7.0", "name": ""})
+        check("новая версия — со ссылкой",
+              updates.check(),
+              "У вас 3.6.0, последняя 3.7.0. "
+              "Скачать: https://example.org/v3.7.0")
+        check("ответ лёг в кэш", config.UPDATE_CHECK_FILE.exists(), True)
+        check("повторный вопрос не идёт в сеть", len(calls), 1)
+        updates._fetch_release = fake_fetch(
+            {"version": "3.6.0", "url": "https://example.org/v3.6.0", "name": ""})
+        check("кэш перебивает сеть", updates.check(),
+              "У вас 3.6.0, последняя 3.7.0. "
+              "Скачать: https://example.org/v3.7.0")
+        check("force спрашивает сеть заново",
+              updates.latest_release(force=True)["version"], "3.6.0")
+        check("равные версии — «последняя»", updates.check(),
+              "У вас последняя версия, 3.6.0.")
+
+        # Протухший кэш обязан перечитаться: сутки прошли.
+        config.UPDATE_CHECK_FILE.write_text(json.dumps({
+            "checked_at": time.time() - updates.CACHE_TTL_SEC - 60,
+            "release": {"version": "9.9.9", "url": "u", "name": ""},
+        }, ensure_ascii=False), encoding="utf-8")
+        calls.clear()
+        check("протухший кэш не используется", updates.latest_release()["version"],
+              "3.6.0")
+        check("протухший кэш перечитан из сети", len(calls), 1)
+
+        updates._fetch_release = fake_fetch(None)
+        config.UPDATE_CHECK_FILE.unlink()
+        check("нет сети — честный отказ", updates.check(),
+              "Не смогла проверить: нет связи.")
+        check("ошибка сети не кэшируется", config.UPDATE_CHECK_FILE.exists(), False)
+
+        updates._fetch_release = fake_fetch(
+            {"version": "3.7.0", "url": "https://example.org/v3.7.0", "name": ""})
+        check("команда отвечает тем же текстом",
+              pyatnitsa.process("какая у тебя версия", channel="api"),
+              "У вас 3.6.0, последняя 3.7.0. "
+              "Скачать: https://example.org/v3.7.0")
+        check("«проверь обновления» остаётся настройками Windows",
+              pyatnitsa.match_intent("проверь обновления")[0].name, "settings")
+        # Никакого автообновления: только чтение релиза и ссылка.
+        source = inspect.getsource(updates)
+        check("обновление не скачивается само",
+              "urlretrieve" not in source and "subprocess" not in source, True)
+        updates._fetch_release = original_fetch
+    finally:
+        config.UPDATE_CHECK_FILE, config.APP_VERSION = update_state
 
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
