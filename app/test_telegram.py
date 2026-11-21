@@ -572,12 +572,19 @@ class FakeBot:
     def __init__(self):
         self.photos: list = []
         self.texts: list = []
+        self.documents: list = []
+        self.fail_texts = False
 
     async def send_photo(self, chat_id, photo, caption=None, **_kwargs):
         self.photos.append((chat_id, caption, len(photo.read())))
 
     async def send_message(self, chat_id, text, **_kwargs):
+        if self.fail_texts:
+            raise RuntimeError("сеть отвалилась")
         self.texts.append((chat_id, text))
+
+    async def send_document(self, chat_id, document, caption=None, **_kwargs):
+        self.documents.append((chat_id, caption, len(document.read())))
 
 
 class FakeApp:
@@ -661,6 +668,100 @@ class SendPhotoTests(unittest.TestCase):
             with mock.patch.object(telegram_bot.asyncio, "run_coroutine_threadsafe",
                                    side_effect=inline):
                 self.assertEqual(bridge.send_photo(gone), 0)
+
+
+# =====================================================================
+#  ОТПРАВКА ТЕКСТА И ФАЙЛА (B2)
+# =====================================================================
+class SendTextTests(unittest.TestCase):
+    """«Отправь в телеграм»: мост обязан уметь слать текст и файл наружу."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.document = Path(self.tmp.name) / "отчёт.txt"
+        self.document.write_text("данные", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, chats=(), allowed=(111,)):
+        bridge = make_bridge(list(allowed))
+        bridge._app = FakeApp()
+        bridge._loop = FakeLoop()
+        bridge._chats = set(chats)
+        return bridge
+
+    @staticmethod
+    def _inline(coro, _loop):
+        return InlineFuture(asyncio.run(coro))
+
+    def send_text(self, bridge, text):
+        with mock.patch.object(telegram_bot.asyncio, "run_coroutine_threadsafe",
+                               side_effect=self._inline):
+            return bridge.send_text(text)
+
+    def send_document(self, bridge, path, caption=""):
+        with mock.patch.object(telegram_bot.asyncio, "run_coroutine_threadsafe",
+                               side_effect=self._inline):
+            return bridge.send_document(path, caption=caption)
+
+    def test_short_text_is_one_message(self):
+        bridge = self.make()
+        self.assertTrue(self.send_text(bridge, "привет"))
+        self.assertEqual(bridge._app.bot.texts, [(111, "привет")])
+
+    def test_long_text_is_split_into_parts(self):
+        bridge = self.make()
+        long_text = "а" * 9000
+        self.assertTrue(self.send_text(bridge, long_text))
+        parts = [text for _chat, text in bridge._app.bot.texts]
+        self.assertGreaterEqual(len(parts), 3)
+        self.assertEqual("".join(parts), long_text)
+        for part in parts:
+            self.assertLessEqual(len(part), telegram_bot.TELEGRAM_MAX_MESSAGE_LEN)
+
+    def test_empty_text_is_not_sent(self):
+        bridge = self.make()
+        self.assertFalse(self.send_text(bridge, "   "))
+        self.assertEqual(bridge._app.bot.texts, [])
+
+    def test_no_bot_returns_false(self):
+        self.assertFalse(make_bridge([111]).send_text("привет"))
+
+    def test_no_targets_returns_false(self):
+        bridge = self.make(allowed=())
+        self.assertFalse(self.send_text(bridge, "привет"))
+
+    def test_network_failure_returns_false(self):
+        bridge = self.make()
+        bridge._app.bot.fail_texts = True
+        with mock.patch.object(telegram_bot, "log"):
+            self.assertFalse(self.send_text(bridge, "привет"))
+
+    def test_document_is_sent(self):
+        bridge = self.make()
+        self.assertTrue(self.send_document(bridge, self.document, caption="отчёт"))
+        self.assertEqual(bridge._app.bot.documents, [(111, "отчёт", 12)])
+
+    def test_missing_document_is_not_sent(self):
+        bridge = self.make()
+        with mock.patch.object(telegram_bot, "log"):
+            self.assertFalse(self.send_document(bridge, self.tmp.name + "/нет.txt"))
+        self.assertEqual(bridge._app.bot.documents, [])
+
+    def test_oversized_document_is_not_sent(self):
+        bridge = self.make()
+        with mock.patch.object(telegram_bot, "TELEGRAM_DOCUMENT_LIMIT_BYTES", 4), \
+                mock.patch.object(telegram_bot, "log"):
+            self.assertFalse(self.send_document(bridge, self.document))
+        self.assertEqual(bridge._app.bot.documents, [])
+
+    def test_caption_is_trimmed_to_limit(self):
+        bridge = self.make()
+        self.assertTrue(self.send_document(bridge, self.document,
+                                          caption="я" * 5000))
+        _chat, caption, _size = bridge._app.bot.documents[0]
+        self.assertEqual(len(caption), telegram_bot.TELEGRAM_MAX_CAPTION_LEN)
 
 
 # =====================================================================

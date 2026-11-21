@@ -12,7 +12,7 @@ from datetime import datetime
 
 import config
 from responses import ResponseBank
-from utils import log, plural_ru
+from utils import log, normalize_text, plural_ru
 
 from .common import _MONTHS_GENITIVE, CHANNEL_TELEGRAM, CHANNEL_VOICE
 
@@ -187,3 +187,57 @@ class MediaHandlers:
 
     def _h_trash(self, _raw, _alias) -> str:
         return self.actions.empty_trash()
+
+    # ==================================================================
+    #  ОТПРАВКА В TELEGRAM
+    # ==================================================================
+    def _h_send_telegram(self, raw, _alias) -> str:
+        """«Отправь в телеграм»: буфер, заметки или найденный файл.
+
+        Мост работал в одну сторону — команды с телефона приходили, а наружу
+        уходили только снимки экрана. Здесь источник выбирается по фразе, а
+        отказ всегда объясняется: «не настроен», «некуда», «в буфере пусто».
+        """
+        if not self.telegram.running:
+            return ("Телеграм не настроен, сэр: нет токена или списка "
+                    "пользователей.")
+        text = normalize_text(raw)
+        if "заметк" in text:
+            return self._send_notes_to_telegram()
+        if "файл" in text:
+            return self._send_file_to_telegram()
+        return self._send_clipboard_to_telegram()
+
+    def _send_clipboard_to_telegram(self) -> str:
+        content = self.actions.clipboard_raw()
+        if not content:
+            return "В буфере пусто, сэр."
+        if self.telegram.send_text(content):
+            return "Отправила в Телеграм."
+        return "Мне ещё никто не писал в Телеграм — отправлять некуда."
+
+    def _send_notes_to_telegram(self) -> str:
+        if not config.NOTES_FILE.exists():
+            return ResponseBank.get("note_empty")
+        try:
+            content = config.NOTES_FILE.read_text(encoding="utf-8",
+                                                  errors="replace").strip()
+        except OSError as exc:
+            log(f"Не удалось прочитать заметки: {exc}", "error")
+            return "Не удалось прочитать заметки, сэр."
+        if not content:
+            return ResponseBank.get("note_empty")
+        lines = [line for line in content.splitlines() if line.strip()]
+        body = "\n".join(lines[-20:])
+        if self.telegram.send_text(body):
+            return f"Отправила в Телеграм {len(lines[-20:])} последних заметок."
+        return "Мне ещё никто не писал в Телеграм — отправлять некуда."
+
+    def _send_file_to_telegram(self) -> str:
+        path = getattr(self, "_last_found_file", None)
+        if not path:
+            return ("Какой файл отправить, сэр? Сначала скажите "
+                    "«найди файл …», а потом «отправь файл в телеграм».")
+        if self.telegram.send_document(path):
+            return "Отправила файл в Телеграм."
+        return ("Не смогла отправить файл: он исчез или больше 50 МБ, сэр.")

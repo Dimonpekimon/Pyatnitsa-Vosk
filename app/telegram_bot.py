@@ -50,6 +50,9 @@ TELEGRAM_PHOTO_SOFT_LIMIT = 6 * 1024 * 1024
 #: Длинная сторона сжатого снимка: текст на экране остаётся читаемым.
 TELEGRAM_PHOTO_MAX_SIDE = 2560
 
+#: Документ ботом — не больше 50 МБ (лимит Bot API).
+TELEGRAM_DOCUMENT_LIMIT_BYTES = 50 * 1024 * 1024
+
 #: Как часто сторож проверяет, жив ли бот. Падение замечается не мгновенно,
 #: зато проверка ничего не стоит: раз в полминуты один is_alive().
 WATCHDOG_SEC = 30.0
@@ -527,6 +530,89 @@ class TelegramBridge:
             asyncio.run_coroutine_threadsafe(send_all(), loop)
         except Exception:  # noqa: BLE001
             pass
+
+    def send_text(self, text: str) -> bool:
+        """Отправляет текст владельцу. True — дошло хотя бы до одного чата.
+
+        Длинный текст режется на части по 4000 символов и уходит несколькими
+        сообщениями: обрезать посередине слова нельзя, а Telegram больше 4096
+        символов в одном сообщении не принимает.
+        """
+        body = str(text or "").strip()
+        if not body:
+            return False
+        app, loop = self._app, self._loop
+        if app is None or loop is None or loop.is_closed():
+            return False
+        targets = set(self._chats) or set(self.allowed_users)
+        if not targets:
+            return False
+        parts = split_message(body)
+
+        async def send_all() -> int:
+            sent = 0
+            for chat_id in sorted(targets):
+                for part in parts:
+                    try:
+                        await app.bot.send_message(chat_id=chat_id, text=part)
+                        sent += 1
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"Не удалось отправить текст в чат {chat_id}: {exc}", "debug")
+                        break
+            return sent
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(send_all(), loop)
+            return int(future.result(timeout=30)) > 0
+        except Exception as exc:  # noqa: BLE001
+            log(f"Текст в Telegram не отправлен: {exc}", "error")
+            return False
+
+    def send_document(self, path, caption: str = "") -> bool:
+        """Отправляет файл владельцу. True — дошло хотя бы до одного чата.
+
+        Лимит Bot API — 50 МБ на документ. Проверяем существование и размер до
+        отправки: иначе пользователь получал бы «отправила», а в чате тишина.
+        """
+        if not path:
+            return False
+        document = Path(path)
+        try:
+            if not document.exists() or not document.is_file():
+                return False
+            size = document.stat().st_size
+        except OSError as exc:
+            log(f"Файл для Telegram недоступен: {exc}", "warn")
+            return False
+        if size > TELEGRAM_DOCUMENT_LIMIT_BYTES:
+            log(f"Файл {document.name} больше 50 МБ — Telegram его не примет.", "warn")
+            return False
+        app, loop = self._app, self._loop
+        if app is None or loop is None or loop.is_closed():
+            return False
+        targets = set(self._chats) or set(self.allowed_users)
+        if not targets:
+            return False
+        trimmed_caption = (caption or "")[:TELEGRAM_MAX_CAPTION_LEN] or None
+
+        async def send_all() -> int:
+            sent = 0
+            for chat_id in sorted(targets):
+                try:
+                    with open(document, "rb") as handle:
+                        await app.bot.send_document(chat_id=chat_id, document=handle,
+                                                    caption=trimmed_caption)
+                    sent += 1
+                except Exception as exc:  # noqa: BLE001
+                    log(f"Не удалось отправить файл в чат {chat_id}: {exc}", "debug")
+            return sent
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(send_all(), loop)
+            return int(future.result(timeout=60)) > 0
+        except Exception as exc:  # noqa: BLE001
+            log(f"Файл в Telegram не отправлен: {exc}", "error")
+            return False
 
     def send_photo(self, path, caption: str = "") -> int:
         """Отправляет снимок в чат владельца.

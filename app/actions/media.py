@@ -131,6 +131,21 @@ class MediaMixin:
             _fail("буфер обмена", f"Ошибка записи буфера: {exc}")
             return "Не удалось записать в буфер обмена."
 
+    def clipboard_raw(self) -> str:
+        """Содержимое буфера как есть — без «В буфере обмена:» и обрезки.
+
+        Нужно отправке в Telegram: там важен исходный текст, а не ответ
+        ассистента. Пустая строка — буфер пуст или недоступен.
+        """
+        if not config.FEATURES["pyperclip"]:
+            return ""
+        try:
+            import pyperclip
+            return (pyperclip.paste() or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            _fail("буфер обмена", f"Ошибка чтения буфера: {exc}")
+            return ""
+
     # ---------------- ЗАМЕТКИ ----------------
     @staticmethod
     def note_query_words(query: str) -> list:

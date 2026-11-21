@@ -651,6 +651,9 @@ class InfoMixin:
             return "Какой файл искать, сэр? Например, «найди файл договор»."
         deadline = time.time() + self._SEARCH_MAX_SECONDS
         found = []
+        # Прошлый результат больше не актуален: «отправь файл» не должен взять
+        # файл из позавчерашнего поиска.
+        self.last_found_file = None
         for name in self._SEARCH_FOLDERS:
             root = Path.home() / name
             if not root.exists():
@@ -666,6 +669,8 @@ class InfoMixin:
         if not found:
             return (f"Файл «{' '.join(words)}» не нашёл, сэр. Искал на рабочем столе, "
                     f"в загрузках и документах.")
+        # Запоминаем путь: «отправь файл в телеграм» берёт именно его.
+        self.last_found_file = found[0]
         parts = []
         for path in found[:3]:
             parts.append(f"{path.name} — в папке «{path.parent.name}»")

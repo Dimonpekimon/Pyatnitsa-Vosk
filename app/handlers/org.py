@@ -100,7 +100,10 @@ class OrgHandlers:
             "где находится файл", "где лежит файл", "найди файл", "найди файлы",
             "поищи файл", "поиск файла", "найди папку", "найди документ",
             "где документ", "где файл"))
-        return self.actions.find_file(query)
+        answer = self.actions.find_file(query)
+        # Запоминаем путь для «отправь файл в телеграм».
+        self._last_found_file = getattr(self.actions, "last_found_file", None)
+        return answer
 
     def _h_choose(self, raw, _alias) -> str:
         return self.actions.choose_between(raw)

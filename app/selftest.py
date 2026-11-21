@@ -26,6 +26,7 @@ import make_commands_list
 import make_shortcut
 from scheduler import Scheduler
 import speech
+import telegram_bot
 import tone
 import tts
 import voices
@@ -578,6 +579,112 @@ def main() -> int:
         restored_scheduler.stop_all()
     finally:
         config.REMINDERS_FILE = reminders_state
+
+    # ---------------- B2: отправка в Telegram ----------------
+    section("B2: отправка в Telegram")
+    # Длинный текст Telegram не принимает целиком: проверяем нарезку, а не
+    # живой чат — сеть в самопроверке недоступна.
+    long_text = "а" * 9000
+    chunks = telegram_bot.split_message(long_text)
+    check("длинный текст режется на части", len(chunks) >= 3, True)
+    check("каждая часть влезает в лимит",
+          max(len(part) for part in chunks) <= telegram_bot.TELEGRAM_MAX_MESSAGE_LEN, True)
+    check("нарезка не теряет символы", "".join(chunks), long_text)
+    check("пустой текст не отправляется",
+          telegram_bot.TelegramBridge(handler=lambda _t: "").send_text("   "), False)
+    check("несуществующий файл не отправляется",
+          telegram_bot.TelegramBridge(handler=lambda _t: "").send_document(
+              "нет-такого-файла.txt"), False)
+
+    class _FakeBridge:
+        """Мост-заглушка: запоминает отправленное и не трогает сеть."""
+
+        def __init__(self, ok=True):
+            self.running = True
+            self.ok = ok
+            self.texts: list = []
+            self.documents: list = []
+
+        def send_text(self, text):
+            self.texts.append(text)
+            return self.ok
+
+        def send_document(self, path, caption=""):
+            # Как настоящий мост: пропавший файл не отправляется.
+            if not Path(path).exists():
+                return False
+            self.documents.append(path)
+            return self.ok
+
+    offline = Pyatnitsa(mode="text", enable_tts=False)
+    check("без токена честно говорит, что не настроен",
+          offline.process("отправь в телеграм", channel="api"),
+          "Телеграм не настроен, сэр: нет токена или списка пользователей.")
+
+    sender = Pyatnitsa(mode="text", enable_tts=False)
+    bridge = _FakeBridge()
+    sender.telegram = bridge
+    sender.actions.clipboard_raw = lambda: ""
+    check("пустой буфер не отправляется",
+          sender.process("отправь в телеграм", channel="api"),
+          "В буфере пусто, сэр.")
+    sender.actions.clipboard_raw = lambda: "текст из буфера"
+    check("буфер уходит в телеграм",
+          sender.process("отправь в телеграм", channel="api"),
+          "Отправила в Телеграм.")
+    check("отправлен именно буфер", bridge.texts, ["текст из буфера"])
+
+    notes_state = config.NOTES_FILE
+    notes_dir = Path(tempfile.mkdtemp(prefix="pyatnitsa-tg-"))
+    try:
+        notes_file = notes_dir / "notes.txt"
+        notes_file.write_text(
+            "\n".join(f"[2026-11-{i:02d} 10:00] заметка {i}" for i in range(1, 26)),
+            encoding="utf-8")
+        config.NOTES_FILE = notes_file
+        bridge.texts.clear()
+        check("заметки уходят в телеграм",
+              sender.process("отправь заметки в телеграм", channel="api"),
+              "Отправила в Телеграм 20 последних заметок.")
+        check("ушли только последние двадцать",
+              len(bridge.texts[0].splitlines()), 20)
+        check("самая свежая заметка в отправленном", "заметка 25" in bridge.texts[0], True)
+        notes_file.write_text("   \n\n", encoding="utf-8")
+        check("пустые заметки — та же реплика, что у чтения",
+              sender.process("отправь заметки в телеграм", channel="api")
+              in ResponseBank._responses["note_empty"], True)
+        config.NOTES_FILE = notes_dir / "нет-такого.txt"
+        check("без файла заметок тоже честный ответ",
+              sender.process("отправь заметки в телеграм", channel="api")
+              in ResponseBank._responses["note_empty"], True)
+    finally:
+        config.NOTES_FILE = notes_state
+
+    check("без найденного файла переспрашивает",
+          sender.process("отправь файл в телеграм", channel="api").startswith(
+              "Какой файл отправить, сэр?"), True)
+    sent_file = notes_dir / "отчёт.txt"
+    sent_file.write_text("данные", encoding="utf-8")
+    sender._last_found_file = sent_file
+    check("найденный файл уходит в телеграм",
+          sender.process("отправь файл в телеграм", channel="api"),
+          "Отправила файл в Телеграм.")
+    check("отправлен именно найденный файл", bridge.documents, [sent_file])
+    sender._last_found_file = notes_dir / "исчез.txt"
+    check("пропавший файл не выдаётся за отправленный",
+          sender.process("отправь файл в телеграм", channel="api").startswith(
+              "Не смогла отправить файл"), True)
+
+    silent = Pyatnitsa(mode="text", enable_tts=False)
+    silent.telegram = _FakeBridge(ok=False)
+    silent.actions.clipboard_raw = lambda: "текст"
+    check("неудачная отправка не выдаётся за успех",
+          silent.process("отправь в телеграм", channel="api"),
+          "Мне ещё никто не писал в Телеграм — отправлять некуда.")
+    check("путь последнего файла живёт в actions",
+          hasattr(actions.Actions(), "last_found_file"), True)
+    check("«скинь скрин» остаётся снимком экрана",
+          pyatnitsa.match_intent("скинь скрин")[0].name, "screenshot_send")
 
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
@@ -1148,7 +1255,6 @@ def main() -> int:
     check("отчёт умеет короткую версию",
           "brief" in inspect.signature(actions.Actions.running_report).parameters, True)
 
-    import telegram_bot
     check("мост отправляет снимок сам",
           hasattr(telegram_bot.TelegramBridge, "send_photo"), True)
     check("мост умеет отправлять фотографии",

@@ -54,6 +54,9 @@ class Actions(SystemMixin, AppsMixin, MediaMixin, InfoMixin):
     def __init__(self):
         self._volume = None
         self._city_cache: dict = {}
+        # Путь последнего найденного файла: его отправляет «отправь файл
+        # в телеграм». None — поиска ещё не было или он ничего не нашёл.
+        self.last_found_file = None
 
     # ---------------- СБОИ ----------------
     # Сами сбои считает actions/failures.py: часть перехватов стоит в
