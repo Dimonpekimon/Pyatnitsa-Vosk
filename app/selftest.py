@@ -24,6 +24,7 @@ import events
 import pyatnitsa_core
 import make_commands_list
 import make_shortcut
+from scheduler import Scheduler
 import speech
 import tone
 import tts
@@ -507,6 +508,76 @@ def main() -> int:
               compound.process("4821", channel="api"), "ВЫКЛЮЧАЮ КОРЗИНА")
     finally:
         config.GUARD_PIN, config.GUARD_INTENTS = guard_state
+
+    # ---------------- B1: повторяющиеся напоминания ----------------
+    section("B1: повторяющиеся напоминания")
+    reminders_state = config.REMINDERS_FILE
+    reminders_dir = Path(tempfile.mkdtemp(prefix="pyatnitsa-reminders-"))
+    try:
+        config.REMINDERS_FILE = reminders_dir / "reminders.json"
+        repeat_assistant = Pyatnitsa(mode="text", enable_tts=False)
+        check("«каждый день в 9» — daily",
+              repeat_assistant.process("напоминай каждый день в 9:00 пить таблетки",
+                                       channel="api").startswith("Записал"), True)
+        daily = [item for item in repeat_assistant.scheduler._items.values()
+                 if item.get("repeat")]
+        check("время и вид повтора разобраны",
+              (daily[0]["repeat"]["kind"], daily[0]["repeat"]["at"]), ("daily", "09:00"))
+        check("текст напоминания очищен от служебных слов",
+              daily[0]["text"], "пить таблетки")
+
+        friday_assistant = Pyatnitsa(mode="text", enable_tts=False)
+        friday_assistant.process("напоминай каждую пятницу в 18:00 отчёт", channel="api")
+        friday = [item for item in friday_assistant.scheduler._items.values()
+                  if item.get("repeat")]
+        check("«каждую пятницу» — день 5", friday[0]["repeat"]["days"], [5])
+        check("«пятница» внутри фразы не съедается как обращение",
+              "пятниц" in friday_assistant.scheduler.list_items(), True)
+
+        weekday_assistant = Pyatnitsa(mode="text", enable_tts=False)
+        weekday_assistant.process("напоминай по будням в 8:30 зарядка", channel="api")
+        weekday = [item for item in weekday_assistant.scheduler._items.values()
+                   if item.get("repeat")]
+        check("«по будням» — пять дней", weekday[0]["repeat"]["days"], [1, 2, 3, 4, 5])
+
+        interval_assistant = Pyatnitsa(mode="text", enable_tts=False)
+        interval_assistant.process("напоминай каждые 30 минут пить воду", channel="api")
+        interval = [item for item in interval_assistant.scheduler._items.values()
+                    if item.get("repeat")]
+        check("«каждые 30 минут» — интервал", interval[0]["repeat"]["every_sec"], 1800.0)
+
+        # Срабатывание проверяем на пятисекундном интервале, а не на сутках.
+        said: list = []
+        recurring = Scheduler(speak_fn=said.append, notify_fn=lambda *_: None)
+        recurring.add_recurring_reminder("тест", {"kind": "interval", "every_sec": 5})
+        time.sleep(6)
+        check("повтор сработал", said, ["Сэр, напоминаю: тест"])
+        check("задача осталась в списке", recurring.count, 1)
+        left = list(recurring._items.values())[0]["due_at"] - time.time()
+        check("следующее срабатывание пересчитано", 0 < left <= 5.5, True)
+        check("в списке виден ритм", "каждые 5 секунд" in recurring.list_items(), True)
+        check("«отмени все» убирает и повторяющиеся",
+              "Отменил 1" in recurring.cancel_all() and recurring.count == 0, True)
+        recurring.stop_all()
+
+        config.REMINDERS_FILE.write_text(json.dumps([{
+            "id": "reminder-1-1", "kind": "reminder", "text": "таблетки",
+            "label": None, "due_at": time.time() - 3600,
+            "created_at": time.time() - 7200,
+            "repeat": {"kind": "daily", "at": "09:00"},
+        }], ensure_ascii=False), encoding="utf-8")
+        after_restart: list = []
+        restored_scheduler = Scheduler(speak_fn=after_restart.append,
+                                       notify_fn=lambda *_: None)
+        check("после перезапуска задача на месте", restored_scheduler.restore(), 1)
+        check("пропущенное названо один раз",
+              after_restart, ["Пока я спала, пропустила: таблетки."])
+        item = list(restored_scheduler._items.values())[0]
+        check("время пересчитано на будущее", item["due_at"] > time.time(), True)
+        check("повтор сохранился", item["repeat"]["kind"], "daily")
+        restored_scheduler.stop_all()
+    finally:
+        config.REMINDERS_FILE = reminders_state
 
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")

@@ -14,10 +14,10 @@ from __future__ import annotations
 import math
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import config
-from utils import human_duration, log, read_json, write_json
+from utils import human_duration, log, plural_ru, read_json, write_json
 
 
 class Scheduler:
@@ -94,6 +94,7 @@ class Scheduler:
                 "label": item.get("label"),
                 "due_at": item["due_at"],
                 "created_at": item["created_at"],
+                "repeat": item.get("repeat"),
             }
             for item_id, item in self._items.items()
         ]
@@ -126,6 +127,123 @@ class Scheduler:
             timer.cancel()
         self._items.pop(item_id, None)
 
+    # ------------------------------------------------------------------
+    #  Повторяющиеся напоминания
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _parse_clock(value) -> tuple | None:
+        """«09:00» -> (9, 0). None — значение битое."""
+        try:
+            hour_text, minute_text = str(value or "").split(":", 1)
+            hour, minute = int(hour_text), int(minute_text)
+        except (ValueError, TypeError):
+            return None
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return None
+        return hour, minute
+
+    @classmethod
+    def _normalize_repeat(cls, repeat) -> dict | None:
+        """Проверяет и чистит описание повтора. None — повтор не задан/битый."""
+        if not isinstance(repeat, dict):
+            return None
+        kind = str(repeat.get("kind") or "").strip().lower()
+        if kind == "interval":
+            every = cls._coerce_seconds(repeat.get("every_sec"))
+            if every is None:
+                return None
+            return {"kind": "interval", "every_sec": every}
+        if kind not in ("daily", "weekly"):
+            return None
+        clock = cls._parse_clock(repeat.get("at"))
+        if clock is None:
+            return None
+        result = {"kind": kind, "at": f"{clock[0]:02d}:{clock[1]:02d}"}
+        if kind == "weekly":
+            days = []
+            for value in repeat.get("days") or []:
+                try:
+                    day = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= day <= 7 and day not in days:
+                    days.append(day)
+            if not days:
+                return None
+            result["days"] = sorted(days)
+        return result
+
+    @classmethod
+    def _repeat_next(cls, repeat, now_ts: float | None = None) -> float | None:
+        """Когда сработает в следующий раз. None — описание не разобралось.
+
+        Считается по локальному времени через ``datetime``: при переводе часов
+        «завтра в 09:00» остаётся девятью часами, а не сдвигается на час.
+        """
+        repeat = cls._normalize_repeat(repeat)
+        if repeat is None:
+            return None
+        moment = time.time() if now_ts is None else float(now_ts)
+        if repeat["kind"] == "interval":
+            return moment + float(repeat["every_sec"])
+        hour, minute = cls._parse_clock(repeat["at"])
+        now = datetime.fromtimestamp(moment)
+        if repeat["kind"] == "daily":
+            candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate.timestamp() <= moment:
+                candidate += timedelta(days=1)
+            return candidate.timestamp()
+        days = set(repeat.get("days") or [])
+        for offset in range(0, 8):
+            candidate = (now + timedelta(days=offset)).replace(
+                hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate.timestamp() <= moment:
+                continue
+            if candidate.isoweekday() in days:
+                return candidate.timestamp()
+        return None
+
+    @staticmethod
+    def _repeat_interval_label(seconds: float) -> str:
+        """«каждые 30 минут», «каждый час», «каждую минуту»."""
+        seconds = int(round(seconds))
+        if seconds % 3600 == 0:
+            hours = seconds // 3600
+            return ("каждый час" if hours == 1
+                    else f"каждые {hours} {plural_ru(hours, 'час', 'часа', 'часов')}")
+        if seconds % 60 == 0:
+            minutes = seconds // 60
+            return ("каждую минуту" if minutes == 1
+                    else f"каждые {minutes} {plural_ru(minutes, 'минуту', 'минуты', 'минут')}")
+        return f"каждые {seconds} {plural_ru(seconds, 'секунду', 'секунды', 'секунд')}"
+
+    #: Названия дней в том виде, в каком они звучат в «каждую пятницу».
+    _WEEKDAY_LABELS = {
+        1: "каждый понедельник", 2: "каждый вторник", 3: "каждую среду",
+        4: "каждый четверг", 5: "каждую пятницу", 6: "каждую субботу",
+        7: "каждое воскресенье",
+    }
+
+    @classmethod
+    def _repeat_label(cls, repeat) -> str:
+        """Человеческое описание повтора для списка задач."""
+        repeat = cls._normalize_repeat(repeat)
+        if repeat is None:
+            return ""
+        if repeat["kind"] == "interval":
+            return cls._repeat_interval_label(repeat["every_sec"])
+        at = repeat["at"]
+        if repeat["kind"] == "daily":
+            return f"каждый день в {at}"
+        days = repeat.get("days") or []
+        if days == [1, 2, 3, 4, 5]:
+            return f"по будням в {at}"
+        if days == [6, 7]:
+            return f"по выходным в {at}"
+        if len(days) == 1:
+            return f"{cls._WEEKDAY_LABELS.get(days[0], 'каждый день')} в {at}"
+        return f"по дням {', '.join(str(day) for day in days)} в {at}"
+
     def _fire(self, item_id: str, token: int) -> None:
         with self._lock:
             # Закрытый планировщик и устаревшие таймеры (отменённые или
@@ -135,10 +253,28 @@ class Scheduler:
             item = self._items.get(item_id)
             if item is None or item.get("_token") != token:
                 return
-            self._items.pop(item_id, None)
-            self._timers.pop(item_id, None)
-            if not self._save_locked():
-                log("Не удалось сохранить состояние после срабатывания задачи.", "warn")
+            repeat = self._normalize_repeat(item.get("repeat"))
+            if repeat is not None:
+                # Повторяющаяся задача остаётся в списке: считаем следующий
+                # момент и взводим таймер заново. Считать по локальному
+                # времени, а не «+86400 секунд»: иначе перевод часов сдвигал
+                # бы напоминание.
+                item["repeat"] = repeat
+                due_at = self._repeat_next(repeat)
+                if due_at is None:
+                    self._items.pop(item_id, None)
+                    self._timers.pop(item_id, None)
+                    self._save_locked()
+                else:
+                    item["due_at"] = due_at
+                    self._schedule_locked(item_id, due_at - time.time())
+                    if not self._save_locked():
+                        log("Не удалось сохранить повторяющееся напоминание.", "warn")
+            else:
+                self._items.pop(item_id, None)
+                self._timers.pop(item_id, None)
+                if not self._save_locked():
+                    log("Не удалось сохранить состояние после срабатывания задачи.", "warn")
 
         if item["kind"] == "timer":
             phrase = item.get("label") or "Сэр, время вышло."
@@ -217,6 +353,42 @@ class Scheduler:
         log(f"Напоминание «{text}» через {human_duration(delay)}.", "info")
         return f"Записал. Напомню через {human_duration(delay)}: {text}."
 
+    def add_recurring_reminder(self, text: str, repeat: dict) -> str:
+        """Повторяющееся напоминание: «каждый день в 9», «каждые 30 минут».
+
+        Задача остаётся в списке после срабатывания: ``_fire`` пересчитывает
+        момент и взводит таймер заново. Держать один таймер на сутки вперёд
+        не нужно — планируем только до ближайшего срабатывания.
+        """
+        normalized = self._normalize_repeat(repeat)
+        if normalized is None:
+            return "Не понял, как часто напоминать, сэр."
+        text = (text or "").strip() or "напоминание"
+        with self._lock:
+            if self._closed:
+                return (f"{config.ASSISTANT_NAME} уже выключается — "
+                        "напоминание не записываю, сэр.")
+            due_at = self._repeat_next(normalized)
+            if due_at is None:
+                return "Не понял, когда напоминать, сэр."
+            item_id = self._new_id("reminder")
+            now = time.time()
+            self._items[item_id] = {
+                "kind": "reminder",
+                "text": text,
+                "label": None,
+                "due_at": due_at,
+                "created_at": now,
+                "repeat": normalized,
+            }
+            self._schedule_locked(item_id, due_at - now)
+            if not self._save_locked():
+                self._cancel_locked(item_id)
+                return "Не удалось сохранить напоминание, сэр."
+        label = self._repeat_label(normalized)
+        log(f"Повторяющееся напоминание «{text}» {label}.", "info")
+        return f"Записал. Напомню {label}: {text}."
+
     def list_items(self) -> str:
         with self._lock:
             items = list(self._items.values())
@@ -225,8 +397,14 @@ class Scheduler:
         items.sort(key=lambda item: item["due_at"])
         parts = []
         for item in items:
-            remaining = max(0, item["due_at"] - time.time())
             prefix = "таймер" if item["kind"] == "timer" else "напоминание"
+            label = self._repeat_label(item.get("repeat"))
+            if label:
+                # У повторяющейся задачи важнее ритм, чем остаток до первого
+                # срабатывания: «каждый день в 09:00» понятнее, чем «через 14 часов».
+                parts.append(f"{prefix} «{item['text']}» — {label}")
+                continue
+            remaining = max(0, item["due_at"] - time.time())
             parts.append(f"{prefix} «{item['text']}» через {human_duration(remaining)}")
         return "Активные задачи: " + "; ".join(parts) + "."
 
@@ -332,6 +510,7 @@ class Scheduler:
         if not isinstance(data, list):
             return 0
         restored = 0
+        missed: list = []
         with self._lock:
             now = time.time()
             for entry in data:
@@ -349,7 +528,8 @@ class Scheduler:
                 if kind not in self._VALID_KINDS:
                     continue
                 due_at = self._finite(entry.get("due_at"))
-                if due_at is None:
+                repeat = self._normalize_repeat(entry.get("repeat"))
+                if repeat is None and due_at is None:
                     continue
                 created_at = self._finite(entry.get("created_at"), now)
                 raw_text = entry.get("text")
@@ -358,12 +538,22 @@ class Scheduler:
                 raw_label = entry.get("label")
                 label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() \
                     else None
+                if repeat is not None:
+                    # Повторяющуюся задачу не «догоняем» пачкой: считаем
+                    # следующий момент, а пропущенное один раз называем вслух.
+                    next_due = self._repeat_next(repeat, now)
+                    if next_due is None:
+                        continue
+                    if due_at is not None and due_at <= now:
+                        missed.append(text)
+                    due_at = next_due
                 self._items[item_id] = {
                     "kind": kind,
                     "text": text,
                     "label": label,
                     "due_at": due_at,
                     "created_at": created_at,
+                    "repeat": repeat,
                 }
                 delay = due_at - now
                 if delay <= 0:
@@ -371,9 +561,27 @@ class Scheduler:
                     delay = 1.0
                 self._schedule_locked(item_id, delay)
                 restored += 1
+        if missed:
+            self._report_missed(missed)
         if restored:
             log(f"Восстановлено напоминаний: {restored}.", "info")
         return restored
+
+    def _report_missed(self, missed: list) -> None:
+        """Один короткий доклад о пропущенном, а не пачка срабатываний."""
+        listed = "; ".join(missed[:3])
+        phrase = f"Пока я спала, пропустила: {listed}."
+        log(phrase, "info")
+        if callable(self._notify):
+            try:
+                self._notify(config.ASSISTANT_NAME, phrase)
+            except Exception:  # noqa: BLE001
+                pass
+        if callable(self._speak):
+            try:
+                self._speak(phrase)
+            except Exception:  # noqa: BLE001
+                pass
 
     def upcoming(self, limit: int = 3) -> list:
         """Ближайшие задачи — для утреннего брифинга."""

@@ -430,5 +430,105 @@ class SchedulerTest(unittest.TestCase):
         self.assertGreaterEqual(self.sched.count, 0)
 
 
+class RecurringReminderTest(unittest.TestCase):
+    """Повторяющиеся напоминания: перепланирование, перезапуск, отмена."""
+
+    def setUp(self):
+        FakeTimer.reset()
+        self._tmp = __import__("tempfile").TemporaryDirectory()
+        self.reminders_path = Path(self._tmp.name) / "reminders.json"
+        self.addCleanup(self._tmp.cleanup)
+        self._patchers = [
+            mock.patch.object(config, "REMINDERS_FILE", self.reminders_path),
+            mock.patch.object(scheduler_mod.threading, "Timer", FakeTimer),
+            mock.patch.object(scheduler_mod, "log", mock.Mock()),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.spoken: list = []
+        self.sched = Scheduler(speak_fn=self.spoken.append,
+                               notify_fn=lambda *_: None)
+
+    def _write_file(self, data):
+        with open(self.reminders_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+
+    def test_daily_is_saved_with_repeat(self):
+        answer = self.sched.add_recurring_reminder(
+            "пить таблетки", {"kind": "daily", "at": "09:00"})
+        self.assertIn("каждый день в 09:00", answer)
+        item = next(iter(self.sched._items.values()))
+        self.assertEqual(item["repeat"], {"kind": "daily", "at": "09:00"})
+        self.assertEqual(self.sched.count, 1)
+        with open(self.reminders_path, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved[0]["repeat"]["at"], "09:00")
+
+    def test_fire_keeps_task_and_reschedules(self):
+        self.sched.add_recurring_reminder(
+            "размяться", {"kind": "interval", "every_sec": 30})
+        item = next(iter(self.sched._items.values()))
+        first_due = item["due_at"]
+        FakeTimer.instances[-1].fire()
+        self.assertEqual(self.sched.count, 1)
+        self.assertEqual(self.spoken, ["Сэр, напоминаю: размяться"])
+        item = next(iter(self.sched._items.values()))
+        self.assertGreater(item["due_at"], first_due)
+        self.assertTrue(FakeTimer.live())
+
+    def test_weekly_keeps_days(self):
+        self.sched.add_recurring_reminder(
+            "отчёт", {"kind": "weekly", "at": "18:00", "days": [5]})
+        item = next(iter(self.sched._items.values()))
+        self.assertEqual(item["repeat"]["days"], [5])
+        self.assertIn("каждую пятницу в 18:00", self.sched.list_items())
+
+    def test_weekdays_label(self):
+        self.sched.add_recurring_reminder(
+            "зарядка", {"kind": "weekly", "at": "08:30", "days": [1, 2, 3, 4, 5]})
+        self.assertIn("по будням в 08:30", self.sched.list_items())
+
+    def test_invalid_repeat_rejected(self):
+        before = self.sched.count
+        self.assertIn("Не понял", self.sched.add_recurring_reminder("x", {"kind": "yearly"}))
+        self.assertIn("Не понял", self.sched.add_recurring_reminder(
+            "x", {"kind": "daily", "at": "25:00"}))
+        self.assertIn("Не понял", self.sched.add_recurring_reminder(
+            "x", {"kind": "interval", "every_sec": 0}))
+        self.assertEqual(self.sched.count, before)
+
+    def test_cancel_all_removes_recurring(self):
+        self.sched.add_recurring_reminder("a", {"kind": "interval", "every_sec": 60})
+        self.sched.add_reminder(120, "b")
+        self.assertIn("Отменил 2", self.sched.cancel_all())
+        self.assertEqual(self.sched.count, 0)
+
+    def test_restore_reports_missed_once_and_reschedules(self):
+        self._write_file([{
+            "id": "reminder-1-1", "kind": "reminder", "text": "таблетки",
+            "label": None, "due_at": 1000.0, "created_at": 900.0,
+            "repeat": {"kind": "daily", "at": "09:00"},
+        }])
+        restarted = Scheduler(speak_fn=self.spoken.append,
+                              notify_fn=lambda *_: None)
+        self.assertEqual(restarted.restore(), 1)
+        self.assertEqual(self.spoken, ["Пока я спала, пропустила: таблетки."])
+        item = next(iter(restarted._items.values()))
+        self.assertGreater(item["due_at"], 1000.0)
+        self.assertEqual(item["repeat"]["kind"], "daily")
+
+    def test_restore_keeps_non_recurring_behaviour(self):
+        self._write_file([{
+            "id": "reminder-1-2", "kind": "reminder", "text": "старое",
+            "label": None, "due_at": 1000.0, "created_at": 900.0,
+        }])
+        restarted = Scheduler(speak_fn=self.spoken.append,
+                              notify_fn=lambda *_: None)
+        self.assertEqual(restarted.restore(), 1)
+        self.assertEqual(self.spoken, [])
+        self.assertEqual(restarted.count, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
