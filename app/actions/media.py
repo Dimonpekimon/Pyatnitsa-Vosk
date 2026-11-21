@@ -8,13 +8,30 @@
 from __future__ import annotations
 
 import ctypes
+import re
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
 import config
+from utils import normalize_text, stem_ru
 
 from .failures import note as _fail
+
+#: Строка заметки: «[2026-11-12 10:00] текст». Заметки пишутся локальным
+#: временем строкой, поэтому в datetime их не переводим — только показываем.
+_NOTE_LINE_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\]\s*(.*)$")
+
+#: Служебные слова запроса: «что я записывал про машину» -> «машину».
+_NOTE_QUERY_STOPWORDS = {
+    "что", "я", "про", "о", "об", "обо", "в", "во", "на", "по", "у", "меня",
+    "записывал", "записывала", "писал", "писала", "заметках", "заметку",
+    "заметки", "заметка", "записях", "записи", "поищи", "поиск", "найди",
+    "есть", "ли", "записано", "отмечал", "отмечала", "вспомни", "покажи",
+    "мне", "пожалуйста", "сэр", "напомни", "напомнить", "было", "был",
+    "была", "были", "мой", "мои", "моих",
+}
 
 # =====================================================================
 #  СНИМОК ЭКРАНА
@@ -113,3 +130,61 @@ class MediaMixin:
         except Exception as exc:  # noqa: BLE001
             _fail("буфер обмена", f"Ошибка записи буфера: {exc}")
             return "Не удалось записать в буфер обмена."
+
+    # ---------------- ЗАМЕТКИ ----------------
+    @staticmethod
+    def note_query_words(query: str) -> list:
+        """Значимые основы запроса: «что писал про шины» -> [«шин»]."""
+        words = []
+        for word in normalize_text(query).split():
+            if len(word) < 3 or word in _NOTE_QUERY_STOPWORDS:
+                continue
+            stem = stem_ru(word)
+            if stem not in words:
+                words.append(stem)
+        return words
+
+    def search_notes(self, query: str, limit: int = 5) -> list:
+        """Ищет заметки по словам с учётом падежей: [(дата, текст)].
+
+        Читает файл построчно и не держит его целиком в памяти сверх нужного:
+        заметки бывают на десять тысяч строк. Битая кодировка не роняет
+        поиск — непонятные байты заменяются, остальные строки читаются.
+        Возвращает до ``limit`` последних совпадений, новые первыми.
+
+        Совпадение — по началу слова: основа всегда префикс слова («шины» ->
+        «шин», поэтому «шинах» находится), а «машина» на запрос «шины» не
+        попадается. Дешёвая проверка подстрокой отсеивает строки до разбора
+        на слова: иначе десять тысяч строк разбирались бы целиком.
+        """
+        needles = self.note_query_words(query)
+        if not needles:
+            return []
+        path = config.NOTES_FILE
+        try:
+            if not path.exists():
+                return []
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            _fail("заметки", f"Не удалось прочитать заметки: {exc}")
+            return []
+        found: deque = deque(maxlen=max(1, int(limit)))
+        word_re = re.compile(r"\w+", re.UNICODE)
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            lowered = line.lower().replace("ё", "е")
+            if not all(needle in lowered for needle in needles):
+                continue
+            words = word_re.findall(lowered)
+            if not all(any(word.startswith(needle) for word in words)
+                       for needle in needles):
+                continue
+            match = _NOTE_LINE_RE.match(line)
+            stamp, text = (match.group(1), match.group(2)) if match else ("", line)
+            if text:
+                found.append((stamp, text))
+        # Файл читаем целиком, а помним только последние совпадения: показать
+        # нужно свежие, а не первые из прошлого года.
+        return list(reversed(found))

@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import config
 from responses import ResponseBank
-from utils import log
+from utils import log, plural_ru
 
-from .common import CHANNEL_TELEGRAM, CHANNEL_VOICE
+from .common import _MONTHS_GENITIVE, CHANNEL_TELEGRAM, CHANNEL_VOICE
 
 
 class MediaHandlers:
@@ -114,6 +115,46 @@ class MediaHandlers:
             return ResponseBank.get("note_empty")
         lines = [line for line in content.splitlines() if line.strip()]
         return "Ваши заметки: " + "; ".join(lines[-5:])
+
+    #: Служебные части фразы поиска. Длинные варианты идут первыми, иначе
+    #: «найди в заметках» не снимется целиком.
+    _NOTE_SEARCH_ALIASES = (
+        "что я записывал про", "что я записывала про", "что я писал про",
+        "что я писала про", "что я отмечал про", "что я отмечала про",
+        "что у меня записано про", "что было в заметках про",
+        "напомни что я писал про", "напомни что я записывал про",
+        "вспомни что писал про", "вспомни что я писал про",
+        "найди в заметках", "поищи в заметках", "поищи среди заметок",
+        "найди в записях", "поиск по заметкам", "найди заметку про",
+        "найди заметку", "покажи заметки про", "есть ли заметка про",
+        "что я писал про", "что я записывал про")
+
+    @staticmethod
+    def _note_day(stamp: str) -> str:
+        """«2026-11-12 10:00» -> «12 ноября». Не разобралось — как есть."""
+        try:
+            day, month = int(stamp[8:10]), int(stamp[5:7])
+            return f"{day} {_MONTHS_GENITIVE[month - 1]}"
+        except (ValueError, IndexError):
+            return stamp
+
+    def _h_note_search(self, raw, _alias) -> str:
+        """Поиск по заметкам: «что я записывал про машину»."""
+        query = self._strip_aliases(raw, self._NOTE_SEARCH_ALIASES)
+        query = re.sub(r"^(?:про|о|об|обо|на|в|во)\s+", "", query).strip(" ,.-")
+        if not query:
+            return "Что искать в заметках, сэр?"
+        if not config.NOTES_FILE.exists():
+            return ResponseBank.get("note_empty")
+        found = self.actions.search_notes(query)
+        if not found:
+            return f"Про «{query}» в заметках ничего нет, сэр."
+        parts = []
+        for stamp, text in found:
+            short = text if len(text) <= 70 else text[:69].rstrip() + "…"
+            parts.append(f"{self._note_day(stamp)} — {short}" if stamp else short)
+        word = plural_ru(len(found), "заметку", "заметки", "заметок")
+        return f"Нашла {len(found)} {word}: " + "; ".join(parts) + "."
 
     # ==================================================================
     #  ОБРАБОТЧИКИ: БУФЕР, МЕДИА, КОРЗИНА

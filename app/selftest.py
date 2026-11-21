@@ -405,6 +405,53 @@ def main() -> int:
     check("«переключи окно» остаётся Alt-Tab",
           pyatnitsa.match_intent("переключи окно")[0].name, "switch_app")
 
+    # ---------------- A4: поиск по заметкам ----------------
+    section("A4: поиск по заметкам")
+    notes_state = config.NOTES_FILE
+    notes_dir = Path(tempfile.mkdtemp(prefix="pyatnitsa-notes-"))
+    try:
+        notes_file = notes_dir / "notes.txt"
+        notes_file.write_text(
+            "[2026-11-12 10:00] заменить шины\n"
+            "[2026-11-03 09:00] купить хлеб\n"
+            "[2026-11-15 10:00] помыть машину\n",
+            encoding="utf-8")
+        config.NOTES_FILE = notes_file
+        search = actions.Actions()
+        check("заметка находится по «шины»",
+              search.search_notes("шины"), [("2026-11-12 10:00", "заменить шины")])
+        check("падеж «шинах» тоже находится",
+              search.search_notes("шинах"), [("2026-11-12 10:00", "заменить шины")])
+        check("«про шины» не мешает поиску",
+              search.search_notes("про шины"), [("2026-11-12 10:00", "заменить шины")])
+        check("«машина» не путается с «шинами»",
+              search.search_notes("машина"), [("2026-11-15 10:00", "помыть машину")])
+        check("пустой запрос ничего не находит", search.search_notes(""), [])
+        check("пустой запрос переспрашивает",
+              pyatnitsa.process("найди в заметках", channel="api"),
+              "Что искать в заметках, сэр?")
+        check("поиск отвечает по-русски",
+              pyatnitsa.process("что я записывал про шины", channel="api"),
+              "Нашла 1 заметку: 12 ноября — заменить шины.")
+        check("«что я записывал» остаётся чтением заметок",
+              pyatnitsa.match_intent("что я записывал")[0].name, "note_read")
+        big_notes = notes_dir / "big.txt"
+        big_notes.write_text(
+            "\n".join(f"[2026-01-01 10:00] запись номер {i} про всякое разное"
+                      for i in range(10000)), encoding="utf-8")
+        config.NOTES_FILE = big_notes
+        started = time.perf_counter()
+        search.search_notes("шины")
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        print(f"         10 000 строк заметок: поиск {elapsed_ms:.1f} мс")
+        check("10 000 строк ищутся быстрее 50 мс", elapsed_ms < 50, True)
+        config.NOTES_FILE = notes_dir / "нет-такого.txt"
+        check("без файла — та же реплика, что у чтения заметок",
+              pyatnitsa.process("найди в заметках пароль", channel="api")
+              in ResponseBank._responses["note_empty"], True)
+    finally:
+        config.NOTES_FILE = notes_state
+
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")
     check("есть сведения о системе", hasattr(actions.Actions, "system_info"), True)
