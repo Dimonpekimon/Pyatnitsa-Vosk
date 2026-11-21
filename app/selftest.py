@@ -25,6 +25,7 @@ import pyatnitsa_core
 import make_commands_list
 import make_shortcut
 from scheduler import Scheduler
+import scenarios
 import speech
 import telegram_bot
 import tone
@@ -685,6 +686,126 @@ def main() -> int:
           hasattr(actions.Actions(), "last_found_file"), True)
     check("«скинь скрин» остаётся снимком экрана",
           pyatnitsa.match_intent("скинь скрин")[0].name, "screenshot_send")
+
+    # ---------------- C1: сценарии ----------------
+    section("C1: сценарии")
+    scenarios_state = config.SCENARIOS_FILE
+    scenarios_dir = Path(tempfile.mkdtemp(prefix="pyatnitsa-scenarios-"))
+    try:
+        config.SCENARIOS_FILE = scenarios_dir / "scenarios.json"
+        check("файла сценариев ещё нет", config.SCENARIOS_FILE.exists(), False)
+        check("примеры совпадают с обещанными в файле настроек",
+              scenarios.DEFAULT_SCENARIOS,
+              {"работа": ["открой вскод", "открой телеграм", "громкость на 40"],
+               "кино": ["громкость на 70", "выключи монитор"]})
+        check("файл создаётся при первом обращении",
+              sorted(scenarios.load()), ["кино", "работа"])
+        check("созданный файл на месте", config.SCENARIOS_FILE.exists(), True)
+        check("сценарий не может длиться больше минуты",
+              scenarios.SCENARIO_TIME_LIMIT_SEC, 60.0)
+
+        # Имена разбираются до падежа: «работы», «рабочий режим» и «рабочее
+        # место» — один и тот же сценарий.
+        names = scenarios.load()
+        for phrase, expected in (("режим работа", "работа"),
+                                 ("включи режим работы", "работа"),
+                                 ("собери рабочее место", "работа"),
+                                 ("включи рабочий режим", "работа"),
+                                 ("настройся на работу", "работа"),
+                                 ("сценарий кино", "кино"),
+                                 ("переключись в режим кино", "кино"),
+                                 ("собери кино", "кино")):
+            check(f"«{phrase}» — сценарий {expected}",
+                  scenarios.name_from_phrase(phrase, names), expected)
+        check("неизвестное имя не выдумывается",
+              scenarios.name_from_phrase("режим учебы", names), "")
+        check("служебные слова не становятся именем",
+              scenarios.name_from_phrase("запусти сценарий", names), "")
+
+        # Шаги сценария подменяем на безобидные: самопроверка не должна
+        # открывать программы и крутить громкость на машине владельца.
+        config.SCENARIOS_FILE.write_text(json.dumps({
+            "работа": ["который час", "какое сегодня число", "который час"],
+            "кино": ["который час", "абракадабра"],
+            "вложенный": ["режим работа", "который час"],
+        }, ensure_ascii=False), encoding="utf-8")
+        scenario_assistant = Pyatnitsa(mode="text", enable_tts=False)
+        check("все шаги выполнены",
+              scenario_assistant.process("режим работа", channel="api"),
+              "Готово: 3 из 3.")
+        check("шаг с опечаткой назван честно",
+              scenario_assistant.process("сценарий кино", channel="api"),
+              "1 из 2, не поняла: «абракадабра»")
+        check("вложенный сценарий не выполняется",
+              scenario_assistant.process("режим вложенный", channel="api"),
+              "1 из 2, не поняла: «режим работа»")
+        check("«сценарий сценарий» — отказ без рекурсии",
+              scenario_assistant.process("сценарий сценарий", channel="api")
+              .startswith("Такого сценария нет"), True)
+        check("чужое имя не запускает первый попавшийся сценарий",
+              scenario_assistant.process("режим учебы", channel="api"),
+              "Такого сценария нет, сэр. Знаю: работа, кино, вложенный.")
+        check("список сценариев называет шаги",
+              scenario_assistant.process("какие есть сценарии", channel="api")
+              .startswith("Сценарии, сэр: работа — 3 шага; кино — 2 шага"), True)
+
+        # Ограничение по времени проверяем нулевым лимитом, а не ожиданием
+        # минуты: важно, что оставшиеся шаги не выполняются.
+        limit_state = scenarios.SCENARIO_TIME_LIMIT_SEC
+        try:
+            scenarios.SCENARIO_TIME_LIMIT_SEC = 0.0
+            done, failed = scenarios.run(
+                "работа", lambda step: f"[{step}]",
+                steps=["который час", "какое сегодня число"])
+            check("просроченный сценарий ничего не выполняет", done, [])
+            check("просроченные шаги попадают в «не выполнено»",
+                  failed, ["который час", "какое сегодня число"])
+        finally:
+            scenarios.SCENARIO_TIME_LIMIT_SEC = limit_state
+
+        # Шаг, требующий PIN, останавливает сценарий: иначе следующие
+        # команды съели бы введённый код.
+        guard_state = (config.GUARD_PIN, list(config.GUARD_INTENTS))
+        try:
+            config.SCENARIOS_FILE.write_text(json.dumps(
+                {"опасный": ["выключи компьютер", "который час"]},
+                ensure_ascii=False), encoding="utf-8")
+            config.GUARD_PIN = "4821"
+            guarded_scenario = Pyatnitsa(mode="text", enable_tts=False)
+            guarded_scenario.actions.shutdown = lambda: "ВЫКЛЮЧАЮ"
+            check("сценарий с выключением просит код",
+                  guarded_scenario.process("режим опасный", channel="api"),
+                  "Назовите код, сэр. Сценарий «опасный» ждёт подтверждения.")
+            check("код подтверждает только опасный шаг",
+                  guarded_scenario.process("4821", channel="api"), "ВЫКЛЮЧАЮ")
+        finally:
+            config.GUARD_PIN, config.GUARD_INTENTS = guard_state
+
+        config.SCENARIOS_FILE.write_text("{битый", encoding="utf-8")
+        broken = scenario_assistant.process("режим работа", channel="api")
+        check("битый файл назван битым",
+              broken.startswith("Файл сценариев повреждён, сэр"), True)
+        check("в отказе есть путь к файлу",
+              str(config.SCENARIOS_FILE) in broken, True)
+        check("битый файл не ломает список",
+              scenario_assistant.process("какие есть сценарии", channel="api")
+              .startswith("Файл сценариев повреждён, сэр"), True)
+
+        config.SCENARIOS_FILE.write_text(json.dumps(
+            {"пустой": [], "нормальный": ["который час"]}, ensure_ascii=False),
+            encoding="utf-8")
+        check("сценарий без шагов не считается рабочим",
+              "пустой" in scenario_assistant.process("какие есть сценарии",
+                                                    channel="api"), False)
+        check("пустой файл не притворяется поломкой",
+              scenario_assistant.process("режим нормальный", channel="api"),
+              "Готово: 1 из 1.")
+        config.SCENARIOS_FILE.write_text("{}", encoding="utf-8")
+        check("пустой словарь — это «сценариев нет»",
+              scenario_assistant.process("режим работа", channel="api"),
+              f"Сценариев пока нет, сэр. Файл {config.SCENARIOS_FILE} пуст.")
+    finally:
+        config.SCENARIOS_FILE = scenarios_state
 
     # ---------------- Новые утилиты ----------------
     section("Утилиты: компьютер и мелочи")

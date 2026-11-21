@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import re
 
+import scenarios
 from actions import CalcError, calculate, parse_duration
 from brain import BrainUnavailable
 from events import emit_ui
 from responses import ResponseBank
-from utils import log, normalize_text, words_to_number
+from utils import log, normalize_text, plural_ru, words_to_number
 
 
 class OrgHandlers:
@@ -278,3 +279,85 @@ class OrgHandlers:
     def _h_cancel_last_task(self, _raw, _alias) -> str:
         """Отменяет только самую недавно созданную задачу."""
         return self.scheduler.cancel_latest()
+
+    # ==================================================================
+    #  СЦЕНАРИИ
+    # ==================================================================
+    def _h_scenario(self, raw, _alias) -> str:
+        """«Режим работа»: выполняет шаги сценария из data/scenarios.json.
+
+        Шаги идут через ``_execute_single``, а не через ``process``: иначе
+        каждая часть попала бы в окно отдельной репликой и в журнал как
+        самостоятельная команда. Проверка кода (A5) остаётся включённой —
+        сценарий с выключением компьютера спросит PIN.
+        """
+        if getattr(self, "_scenario_depth", 0) > 0:
+            # Сценарий внутри сценария запрещён: это не «мощнее», а быстрый
+            # способ получить лавину команд из одной фразы.
+            return "Сценарий внутри сценария нельзя, сэр."
+        try:
+            known = scenarios.load()
+        except ValueError as exc:
+            return (f"Файл сценариев повреждён, сэр. Проверьте {exc} "
+                    f"или удалите его — тогда я создам новый.")
+        if not known:
+            return ("Сценариев пока нет, сэр. Файл "
+                    f"{scenarios.scenarios_file()} пуст.")
+        name = scenarios.name_from_phrase(raw, known)
+        if not name:
+            return (f"Такого сценария нет, сэр. Знаю: "
+                    f"{', '.join(known)}.")
+        steps = known.get(name) or []
+        if not steps:
+            return f"В сценарии «{name}» нет шагов, сэр."
+
+        self._scenario_depth += 1
+        try:
+            done, failed = scenarios.run(
+                name, self._scenario_step,
+                should_stop=lambda: self._pending_guard is not None,
+                steps=steps)
+        finally:
+            self._scenario_depth -= 1
+        if self._pending_guard is not None:
+            # Шаг попросил код: остальные не выполняем, иначе они съели бы
+            # введённый код как команды.
+            return f"Назовите код, сэр. Сценарий «{name}» ждёт подтверждения."
+        total = len(done) + len(failed)
+        if not failed:
+            return f"Готово: {total} из {total}."
+        missed = ", ".join(f"«{step}»" for step in failed)
+        return f"{len(done)} из {total}, не поняла: {missed}"
+
+    def _scenario_step(self, step: str):
+        """Один шаг сценария. ``None`` — шаг не выполнен.
+
+        Нераспознанный шаг не уходит нейросети: сценарий — это список команд,
+        и «не поняла» здесь честнее, чем ответ модели на опечатку.
+        """
+        intent, _alias = self.match_intent(step)
+        if intent is None:
+            log(f"Сценарий: шаг «{step}» не распознан.", "warn")
+            return None
+        if intent.name in ("scenario", "scenario_list"):
+            log(f"Сценарий: вложенный сценарий «{step}» запрещён.", "warn")
+            return None
+        return self._execute_single(step)
+
+    def _h_scenario_list(self, _raw, _alias) -> str:
+        """«Какие есть сценарии»: имена и число шагов."""
+        try:
+            known = scenarios.load()
+        except ValueError as exc:
+            return (f"Файл сценариев повреждён, сэр. Проверьте {exc} "
+                    f"или удалите его — тогда я создам новый.")
+        if not known:
+            return ("Сценариев пока нет, сэр. Файл "
+                    f"{scenarios.scenarios_file()} пуст.")
+        parts = []
+        for name, steps in known.items():
+            count = len(steps)
+            word = plural_ru(count, "шаг", "шага", "шагов")
+            parts.append(f"{name} — {count} {word}")
+        return (f"Сценарии, сэр: {'; '.join(parts)}. "
+                f"Правятся в {scenarios.scenarios_file()}.")
