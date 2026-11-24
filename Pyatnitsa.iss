@@ -1,14 +1,22 @@
 ﻿; ============================================================================
-;  Пятница 3.6 — установщик «всё внутри» (offline, без Python и Node.js)
+;  Пятница 3.7 — установщик «всё внутри» с выбором компонентов (offline)
 ; ============================================================================
 ;
 ;  Идея: пользователь дважды щёлкает по установщику, принимает лицензию,
-;  жмёт «Далее → Далее → Установить» и получает работающего ассистента.
-;  Ни одного сетевого запроса: Python, pip-пакеты, модель Vosk, голоса Piper
-;  и Electron-окно лежат внутри установщика.
+;  галочками отмечает, что ему нужно, и получает работающего ассистента.
+;  Ни одного сетевого запроса: Python, pip-пакеты, модель Vosk, голоса Piper,
+;  Electron-окно и Node.js лежат внутри установщика.
+;
+;  Компоненты (страница «Выборочная установка»):
+;    core      — код, лаунчер, ярлыки                 (обязательно)
+;    python    — встроенный Python 3.14 + библиотеки  (обязательно)
+;    vosk      — модель распознавания речи
+;    voices    — голоса Piper, по галочке на голос
+;    electron  — окно ассистента
+;    node      — портативный Node.js (пересборка окна)
 ;
 ;  Сборка:   ISCC.exe Pyatnitsa.iss        (или Compile в Inno Setup Compiler)
-;  Подготовка файлов: prepare_vendor.bat   (см. BUILD.md)
+;  Подготовка файлов: python prepare_vendor.py   (см. BUILD.md)
 ;
 ;  Структура папки installer\ (всё это должно существовать ДО компиляции):
 ;    Pyatnitsa.iss
@@ -18,8 +26,9 @@
 ;    vendor\get-pip.py             bootstrap.pypa.io/get-pip.py
 ;    vendor\wheels\                все .whl (pip download -r requirements.txt)
 ;    vendor\models\vosk-model-small-ru-0.22.zip
-;    vendor\voices\                ru_RU-<голос>-medium.onnx + .onnx.json
+;    vendor\voices\                ru_RU-<голос>-medium.onnx + .onnx.json (mari, sova200)
 ;    vendor\electron\              package.json + dist\ от npm-пакета electron
+;    vendor\node\node-win-x64.zip  портативный Node.js (плоский архив)
 ;    output\                       сюда ляжет готовый установщик
 ;
 ;  Требуется Inno Setup 6.3 или новее (проверено на 6.7.3).
@@ -65,10 +74,16 @@
   #error "Нет vendor\models\vosk-model-small-ru-0.22.zip — скачайте модель Vosk."
 #endif
 #if !FileExists("vendor\voices\ru_RU-" + AppVoice + "-medium.onnx")
-  #error "Нет голоса AppVoice в vendor\voices — запустите python prepare_vendor.py --voice mari"
+  #error "Нет голоса AppVoice в vendor\voices — запустите python prepare_vendor.py"
+#endif
+#if !FileExists("vendor\voices\ru_RU-sova200-medium.onnx")
+  #error "Нет второго голоса sova200 в vendor\voices — запустите python prepare_vendor.py"
 #endif
 #if !FileExists("vendor\electron\dist\electron.exe")
   #error "Нет vendor\electron\dist\electron.exe — окно не запустится без Node.js."
+#endif
+#if !FileExists("vendor\node\node-win-x64.zip")
+  #error "Нет vendor\node\node-win-x64.zip — запустите python prepare_vendor.py"
 #endif
 
 [Setup]
@@ -149,15 +164,29 @@ VersionInfoCopyright=Copyright (c) 2026 {#MyAppPublisher}
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Types]
-Name: "full"; Description: "Полная установка (рекомендуется)"
+; Два готовых набора плюс выборочная установка. Флаг iscustom обязателен:
+; без него Inno игнорирует и страницу галочек, и ключ /COMPONENTS в тихой
+; установке (проверено: с ним /COMPONENTS работает, без него ставится всё).
+Name: "full"; Description: "Полная установка: окно, Node.js и два голоса (~1,1 ГБ)"
+Name: "compact"; Description: "Компактная: без окна, Node.js и второго голоса (~600 МБ)"
+Name: "custom"; Description: "Выборочная установка — отметить нужное галочками"; Flags: iscustom
 
 [Components]
-; Все три компонента помечены fixed: их нельзя снять галочкой.
-; Смысл страницы — показать пользователю, ЧТО именно ставится (и сколько весит),
-; а не дать возможность получить неработающую установку.
-Name: "core"; Description: "Основные файлы Пятницы (ядро, лаунчер, окно)"; Types: full; Flags: fixed
-Name: "vosk"; Description: "Модель распознавания речи Vosk, русский язык (~45 МБ)"; Types: full; Flags: fixed
-Name: "voices"; Description: "Голоса Piper для озвучки (~63 МБ)"; Types: full; Flags: fixed
+; core и python помечены fixed: без них установка бессмысленна (ассистенту
+; нечем работать). Остальное — настоящие галочки.
+;
+; ВАЖНО: если снять «Окно», ассистент останется голосовым (окно не запустится,
+; но команды и озвучка работают). Если снять голоса — Пятница скачает голос
+; при первом запуске (нужен интернет). Если снять Vosk — распознавание не
+; заработает. Всё это пишется в data\install.log.
+Name: "core"; Description: "Ядро Пятницы: код, лаунчер, ярлыки"; Types: full compact custom; Flags: fixed
+Name: "python"; Description: "Встроенный Python 3.14 и библиотеки проекта (обязательно)"; Types: full compact custom; Flags: fixed
+Name: "vosk"; Description: "Распознавание речи: модель Vosk, русский язык (~45 МБ)"; Types: full compact custom
+Name: "voices"; Description: "Голоса Piper для озвучки"; Types: full compact custom
+Name: "voices\mari"; Description: "Голос «Мари» — женский, основной (~61 МБ)"; Types: full compact custom
+Name: "voices\sova200"; Description: "Голос «Сова» — женский, запасной (~61 МБ)"; Types: full custom
+Name: "electron"; Description: "Окно ассистента на Electron (~250 МБ)"; Types: full custom
+Name: "node"; Description: "Node.js 22 — чтобы пересобирать окно (~36 МБ)"; Types: full custom
 
 [Tasks]
 ; Единственный необязательный пункт — ярлык на рабочем столе (по умолчанию включён).
@@ -167,7 +196,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; --- Код проекта ----------------------------------------------------------
 ; Всё, что prepare_vendor.bat положил в app\. Исключения — на случай, если
 ; папку собирали руками: данные пользователя, git, кэш, виртуальные окружения.
-Source: "app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc,*.log,pyatnitsa_settings.json,__pycache__\*,data\*,data\*/*,.git\*,.git\*/*,.venv\*,venv\*,env\*,build\*,build\*/*"
+Source: "app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: core; Excludes: "*.pyc,*.log,*.bak,*.bak-*,pyatnitsa_settings.json,__pycache__\*,data\*,data\*/*,.git\*,.git\*/*,.venv\*,venv\*,env\*,build\*,build\*/*,node_modules\*,node_modules\*/*,desktop\node_modules\*,desktop\node_modules\*/*"
 ; LICENSE из app\ попадает в {app}\LICENSE этим же правилом — отдельная запись
 ; не нужна (иначе Inno предупредит о дубликате). Текст лицензии в установщике
 ; берётся из [Setup] LicenseFile=app\LICENSE.
@@ -175,26 +204,32 @@ Source: "app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createall
 ; --- Electron: готовое окно без Node.js -----------------------------------
 ; npm-пакет electron — это, по сути, готовый electron.exe + ресурсы.
 ; Кладём его как {app}\desktop\node_modules\electron: именно там его ищет
-; overlay.py (electron_path()). Node.js пользователю не нужен — нужен только
-; сам бинарник Chromium, а он здесь.
-Source: "vendor\electron\*"; DestDir: "{app}\desktop\node_modules\electron"; Flags: ignoreversion recursesubdirs createallsubdirs
+; overlay.py (electron_path()). Ставится только если отмечена галочка «Окно».
+Source: "vendor\electron\*"; DestDir: "{app}\desktop\node_modules\electron"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: electron
 
 ; --- Голоса Piper ---------------------------------------------------------
-Source: "vendor\voices\*"; DestDir: "{app}\data\voices"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: voices
+; По записи на голос: снятая галочка = файла нет, и приложение либо молчит,
+; либо скачивает голос само (voices.ensure).
+Source: "vendor\voices\ru_RU-mari-medium.onnx"; DestDir: "{app}\data\voices"; Flags: ignoreversion; Components: voices\mari
+Source: "vendor\voices\ru_RU-mari-medium.onnx.json"; DestDir: "{app}\data\voices"; Flags: ignoreversion; Components: voices\mari
+Source: "vendor\voices\ru_RU-sova200-medium.onnx"; DestDir: "{app}\data\voices"; Flags: ignoreversion; Components: voices\sova200
+Source: "vendor\voices\ru_RU-sova200-medium.onnx.json"; DestDir: "{app}\data\voices"; Flags: ignoreversion; Components: voices\sova200
 
 ; --- pip: установщик pip внутри встроенного Python -------------------------
-Source: "vendor\get-pip.py"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "vendor\get-pip.py"; DestDir: "{app}\runtime"; Flags: ignoreversion; Components: python
 
 ; --- Колёса pip: во временную папку ---------------------------------------
 ; Ставим из {tmp}, а не из {app}: после установки 200 МБ колёс пользователю
 ; не нужны, а место на диске у людей бывает разным. Inno сам чистит {tmp}.
-Source: "vendor\wheels\*"; DestDir: "{tmp}\wheels"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "vendor\wheels\*"; DestDir: "{tmp}\wheels"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: python
 
 ; --- Архивы, которые распаковываются кодом --------------------------------
 ; dontcopy = файл лежит внутри установщика, но на диск попадает только когда
-; его явно попросят через ExtractTemporaryFile (см. [Code]).
-Source: "vendor\python-embed.zip"; DestDir: "{tmp}"; Flags: dontcopy
-Source: "vendor\models\vosk-model-small-ru-0.22.zip"; DestDir: "{tmp}"; Flags: dontcopy
+; его явно попросят через ExtractTemporaryFile (см. [Code]). Поэтому
+; ExtractTemporaryFile вызывается ТОЛЬКО для выбранных компонентов.
+Source: "vendor\python-embed.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: python
+Source: "vendor\models\vosk-model-small-ru-0.22.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: vosk
+Source: "vendor\node\node-win-x64.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: node
 
 [Icons]
 ; Ярлыки ведут на Пятница.exe — лаунчер сам находит встроенный Python
@@ -221,6 +256,7 @@ Root: HKCU; Subkey: "Software\{#MyAppPublisher}\Pyatnitsa"; ValueType: string; V
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\desktop\node_modules"
 Type: filesandordirs; Name: "{app}\desktop\dist"
+Type: filesandordirs; Name: "{app}\tools"
 Type: files; Name: "{app}\data\install.log"
 Type: dirifempty; Name: "{app}"
 
@@ -228,7 +264,6 @@ Type: dirifempty; Name: "{app}"
 const
   NL = #13#10;
   PY_DIR = '\runtime\python';
-  STEP_TOTAL = 9;
 
 var
   ApiKeyPage: TInputQueryWizardPage;
@@ -236,6 +271,7 @@ var
   ProgressPage: TOutputProgressWizardPage;
   PipFailed: Boolean;
   StepNo: Integer;
+  StepTotal: Integer;
 
 { ==========================================================================
   ЖУРНАЛ УСТАНОВКИ
@@ -268,10 +304,10 @@ begin
   Inc(StepNo);
   if ProgressPage <> nil then
   begin
-    ProgressPage.SetText(Title, Format('Шаг %d из %d', [StepNo, STEP_TOTAL]));
+    ProgressPage.SetText(Title, Format('Шаг %d из %d', [StepNo, StepTotal]));
     ProgressPage.SetProgress(Percent, 100);
   end;
-  AddLog('ШАГ ' + IntToStr(StepNo) + '/' + IntToStr(STEP_TOTAL) + ': ' + Title);
+  AddLog('ШАГ ' + IntToStr(StepNo) + '/' + IntToStr(StepTotal) + ': ' + Title);
   { Даём окну перерисоваться перед долгой операцией. }
   Sleep(120);
 end;
@@ -492,13 +528,25 @@ end;
 
 function WriteSettings(const PythonExe, ApiKey: String): Boolean;
 var
-  Template, Target, Helper, Script, LogPath: String;
+  Template, Target, Helper, Script, LogPath, Voice: String;
   Code: Integer;
 begin
   Result := False;
   Template := ExpandConstant('{app}\pyatnitsa_settings.example.json');
   Target := ExpandConstant('{app}\pyatnitsa_settings.json');
   LogPath := ExpandConstant('{app}\data\install.log');
+
+  { Голос в настройках должен соответствовать отмеченным галочкам:
+    иначе при снятой «Мари» и оставленной «Сове» Пятница попыталась бы
+    скачать отсутствующий mari вместо того, чтобы говорить уже скачанной
+    «Совой». Если сняты оба — оставляем основной, приложение скачает его
+    при первом запуске (и честно об этом скажет). }
+  if IsComponentSelected('voices\mari') then
+    Voice := '{#AppVoice}'
+  else if IsComponentSelected('voices\sova200') then
+    Voice := 'sova200'
+  else
+    Voice := '{#AppVoice}';
 
   if FileExists(Target) then
   begin
@@ -547,14 +595,14 @@ begin
   end;
 
   Code := RunLogged(PythonExe,
-    '"' + Helper + '" "' + Target + '" "{#AppVoice}" "' + ApiKey + '"',
+    '"' + Helper + '" "' + Target + '" "' + Voice + '" "' + ApiKey + '"',
     ExpandConstant('{app}'), LogPath);
   if Code = 0 then
   begin
     if ApiKey <> '' then
-      AddLog('голос {#AppVoice} и ключ Gemini записаны в настройки')
+      AddLog('голос ' + Voice + ' и ключ Gemini записаны в настройки')
     else
-      AddLog('голос {#AppVoice} записан; ключ не введён — Пятница спросит его при первом запуске');
+      AddLog('голос ' + Voice + ' записан; ключ не введён — Пятница спросит его при первом запуске');
     Result := True;
   end
   else
@@ -606,6 +654,7 @@ end;
 procedure RunInstallSteps;
 var
   AppDir, PythonExe, WheelsDir, LogPath, ModelDir, ModelZip: String;
+  NodeDir, NodeExe: String;
   Code, Attempt, Voices: Integer;
 begin
   AppDir := ExpandConstant('{app}');
@@ -613,12 +662,28 @@ begin
   WheelsDir := ExpandConstant('{tmp}\wheels');
   LogPath := AppDir + '\data\install.log';
   ModelDir := AppDir + '\data\models';
+  NodeDir := AppDir + '\tools\node';
+  NodeExe := NodeDir + '\node.exe';
   StepNo := 0;
+
+  { Счётчик шагов зависит от галочек: если компонент снят, его шага нет,
+    и «шаг 7 из 10» не должно появляться вместо «7 из 9». }
+  StepTotal := 8;
+  if IsComponentSelected('vosk') then
+    Inc(StepTotal);
+  if IsComponentSelected('node') then
+    Inc(StepTotal);
 
   AddLog('============================================================');
   AddLog('Пятница {#MyAppVersion}: установка начата');
   AddLog('папка: ' + AppDir);
   AddLog('ключ Gemini: ' + StrIf(ApiKeyPage.Values[0] <> '', 'введён', 'не введён'));
+  AddLog('компоненты: ' +
+         StrIf(IsComponentSelected('vosk'), 'Vosk ', '') +
+         StrIf(IsComponentSelected('voices\mari'), 'mari ', '') +
+         StrIf(IsComponentSelected('voices\sova200'), 'sova200 ', '') +
+         StrIf(IsComponentSelected('electron'), 'окно ', '') +
+         StrIf(IsComponentSelected('node'), 'Node.js', ''));
 
   { --- Папки данных ------------------------------------------------------ }
   ForceDirectories(AppDir + '\data');
@@ -721,30 +786,68 @@ begin
              ') — см. журнал выше');
   end;
 
-  { --- Шаг 6: модель Vosk ----------------------------------------------- }
-  Step('Распаковка модели распознавания речи Vosk...', 70);
-  ExtractTemporaryFile('vosk-model-small-ru-0.22.zip');
-  ModelZip := ExpandConstant('{tmp}\vosk-model-small-ru-0.22.zip');
-  if ExtractZip(ModelZip, ModelDir) then
+  { --- Модель Vosk: только если отмечена галочка ------------------------- }
+  if IsComponentSelected('vosk') then
   begin
-    if FileExists(ModelDir + '\vosk-model-small-ru-0.22\conf\model.conf') then
-      AddLog('модель Vosk на месте: ' + ModelDir + '\vosk-model-small-ru-0.22')
-    else if FileExists(ModelDir + '\conf\model.conf') then
-      AddLog('модель Vosk распакована без вложенной папки — проверьте путь в настройках')
+    Step('Распаковка модели распознавания речи Vosk...', 66);
+    ExtractTemporaryFile('vosk-model-small-ru-0.22.zip');
+    ModelZip := ExpandConstant('{tmp}\vosk-model-small-ru-0.22.zip');
+    if ExtractZip(ModelZip, ModelDir) then
+    begin
+      if FileExists(ModelDir + '\vosk-model-small-ru-0.22\conf\model.conf') then
+        AddLog('модель Vosk на месте: ' + ModelDir + '\vosk-model-small-ru-0.22')
+      else if FileExists(ModelDir + '\conf\model.conf') then
+        AddLog('модель Vosk распакована без вложенной папки — проверьте путь в настройках')
+      else
+        AddLog('ВНИМАНИЕ: после распаковки не найден conf\model.conf');
+    end
     else
-      AddLog('ВНИМАНИЕ: после распаковки не найден conf\model.conf');
+      AddLog('ОШИБКА: модель Vosk не распакована — распознавание не заработает');
   end
   else
-    AddLog('ОШИБКА: модель Vosk не распакована — распознавание не заработает');
+    AddLog('модель Vosk не выбрана — распознавание речи работать не будет');
 
-  { --- Шаг 7: голоса и окно -------------------------------------------- }
-  Step('Проверка голосов Piper и окна...', 80);
+  { --- Node.js: только если отмечена галочка ---------------------------- }
+  if IsComponentSelected('node') then
+  begin
+    Step('Распаковка Node.js (для пересборки окна)...', 76);
+    ExtractTemporaryFile('node-win-x64.zip');
+    if ExtractZip(ExpandConstant('{tmp}\node-win-x64.zip'), NodeDir) then
+    begin
+      if FileExists(NodeExe) then
+      begin
+        AddLog('Node.js на месте: ' + NodeDir);
+        Code := RunLogged(NodeExe, '--version', AppDir, LogPath);
+        if Code = 0 then
+          AddLog('Node.js запускается')
+        else
+          AddLog('ВНИМАНИЕ: node.exe не запустился (код ' + IntToStr(Code) + ')');
+        if FileExists(NodeDir + '\npm.cmd') then
+          AddLog('npm на месте — окно можно пересобрать')
+        else
+          AddLog('ВНИМАНИЕ: в архиве нет npm.cmd');
+      end
+      else
+        AddLog('ВНИМАНИЕ: после распаковки нет node.exe — проверьте vendor\node');
+    end
+    else
+      AddLog('ОШИБКА: Node.js не распакован — окно пересобрать не получится');
+  end
+  else
+    AddLog('Node.js не выбран — пересборка окна недоступна (само окно работает)');
+
+  { --- Шаг: голоса и окно ---------------------------------------------- }
+  Step('Проверка голосов Piper и окна...', 86);
   Voices := CountFiles(AppDir + '\data\voices', '*.onnx');
   AddLog('голосов Piper найдено: ' + IntToStr(Voices));
-  if Voices = 0 then
+  if not IsComponentSelected('voices') then
+    AddLog('голоса не выбраны — Пятница скачает голос при первом запуске (нужен интернет)')
+  else if Voices = 0 then
     AddLog('ВНИМАНИЕ: голосов нет — Пятница будет молчать (или скачает голос сама)');
 
-  if FileExists(AppDir + '\desktop\node_modules\electron\dist\electron.exe') then
+  if not IsComponentSelected('electron') then
+    AddLog('окно не выбрано — ассистент будет работать без окна (голос и команды)')
+  else if FileExists(AppDir + '\desktop\node_modules\electron\dist\electron.exe') then
     AddLog('окно Electron на месте')
   else
     AddLog('ВНИМАНИЕ: нет electron.exe — окно не запустится, голос будет работать');
@@ -841,14 +944,15 @@ begin
   Result := '';
   NeedsRestart := False;
 
-  { Место: распакованная установка ~600 МБ плюс временные файлы.
+  { Место: распакованная установка ~1,1 ГБ плюс временные файлы.
     Проверяем заранее — иначе пользователь увидит «не удалось скопировать»
     на середине процесса и не поймёт, что делать. }
   if GetSpaceOnDisk64(ExpandConstant('{localappdata}'), FreeMB, TotalMB) then
-    if FreeMB < 1500 then
+    if FreeMB < 2200 then
       Result := 'Недостаточно места на диске.' + NL + NL +
-                'Нужно около 1,5 ГБ свободного места, свободно ' +
+                'Нужно около 2 ГБ свободного места, свободно ' +
                 IntToStr(FreeMB div 1024) + ' МБ.' + NL + NL +
+                'Можно снять галочки «Окно» и «Node.js» — установка станет меньше.' + NL + NL +
                 'Освободите место и запустите установщик снова.';
 end;
 

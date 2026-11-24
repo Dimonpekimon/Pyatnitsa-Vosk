@@ -65,6 +65,11 @@ def _node_install_dirs() -> Iterator[Path]:
         yield path
 
     fixed = [
+        # Портативный Node.js из установщика: {app}\tools\node. Лежит рядом
+        # с desktop\, поэтому ищем его первым — он «свой» и точно той версии,
+        # под которую собирали окно. Галочка в установщике может быть снята,
+        # тогда каталога просто нет (push это переживёт).
+        DESKTOP_DIR.parent / "tools" / "node",
         (_env_path("ProgramFiles") or Path(r"C:\Program Files")) / "nodejs",
         (_env_path("ProgramFiles(x86)") or Path(r"C:\Program Files (x86)")) / "nodejs",
         (_env_path("LOCALAPPDATA") or Path.home() / "AppData" / "Local")

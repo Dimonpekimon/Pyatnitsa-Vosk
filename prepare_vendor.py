@@ -18,8 +18,13 @@
     3. vendor\\get-pip.py        — установщик pip;
     4. vendor\\wheels\\          — все зависимости колёсами под cp314/win_amd64;
     5. vendor\\models\\          — архив модели Vosk;
-    6. vendor\\voices\\          — голоса Piper;
-    7. vendor\\electron\\        — готовый рантайм окна (без Node.js у клиента).
+    6. vendor\\voices\\          — голоса Piper (по одному на компонент установщика);
+    7. vendor\\electron\\        — готовый рантайм окна;
+    8. vendor\\node\\            — портативный Node.js для пересборки окна.
+
+Node.js нужен не для запуска окна (там готовый electron.exe), а чтобы
+`npm install` / сборка renderer работали, если пользователь захочет
+пересобрать окно. В установщике это отдельная галочка.
 """
 
 from __future__ import annotations
@@ -50,15 +55,25 @@ VOSK_URL = ("https://alphacephei.com/vosk/models/"
             "vosk-model-small-ru-0.22.zip")
 VOSK_ZIP = "vosk-model-small-ru-0.22.zip"
 
-#: Голос, который кладём в установщик.
+#: Портативный Node.js: кладём в установщик как отдельный компонент.
+#: Версия зафиксирована, чтобы сборка была воспроизводимой.
+NODE_VERSION = "22.22.2"
+NODE_URL = (f"https://nodejs.org/dist/v{NODE_VERSION}/"
+            f"node-v{NODE_VERSION}-win-x64.zip")
+#: Имя архива ВНУТРИ установщика. Раскладка плоская (node.exe в корне),
+#: поэтому [Code] распаковывает его прямо в tools\\node без переименований.
+NODE_ZIP = "node-win-x64.zip"
+
+#: Голоса, которые кладём в установщик.
 #:
-#: Не «дефолт из шаблона настроек», а тот голос, которым Пятница реально
+#: Не «дефолт из шаблона настроек», а те голоса, которыми Пятница реально
 #: говорит у владельца проекта: в pyatnitsa_settings.json стоит
-#: PIPER_VOICE=mari, и в логе каждый запуск пишет «Голос Piper готов:
-#: ru_RU-mari-medium.onnx». Шаблон же обещает sova200 — если собрать
-#: установщик по шаблону, свежая копия заговорит чужим голосом.
-#: Переопределяется ключом --voice.
-VOICE = "mari"
+#: PIPER_VOICE=mari, а sova200 — голос из шаблона и запасной вариант.
+#: Каждый голос — отдельный компонент установщика (галочка), поэтому
+#: добавлять сюда все семь из voices.VOICE_CATALOG не стоит: установщик
+#: растёт на ~60 МБ за голос. Остальные голоса приложение скачивает само
+#: через меню «голос» / voices.ensure().
+VOICES = ("mari", "sova200")
 
 #: Что не копируем из проекта в app\\.
 SKIP_DIRS = {"data", ".git", "__pycache__", ".venv", "venv", "env", "build",
@@ -117,7 +132,7 @@ def run(command: list[str], cwd: Path | None = None) -> int:
 # --------------------------------------------------------------------- app
 def copy_app(repo: Path) -> bool:
     """Копирует проект в app\\, сохраняя уже лежащий там LICENSE."""
-    head("1/7  Файлы проекта → app\\")
+    head("1/8  Файлы проекта → app\\")
     if not (repo / "main.py").exists():
         say(f"  [!] в {repo} нет main.py — это не папка проекта")
         return False
@@ -179,7 +194,7 @@ def check_launcher(repo: Path) -> None:
 
 # ------------------------------------------------------------------ vendor
 def fetch_python() -> bool:
-    head("2/7  Встроенный Python → vendor\\python-embed.zip")
+    head("2/8  Встроенный Python → vendor\\python-embed.zip")
     ok = download(PYTHON_EMBED_URL, VENDOR / "python-embed.zip")
     if ok:
         with zipfile.ZipFile(VENDOR / "python-embed.zip") as archive:
@@ -189,7 +204,7 @@ def fetch_python() -> bool:
 
 
 def fetch_getpip() -> bool:
-    head("3/7  get-pip.py")
+    head("3/8  get-pip.py")
     return download(GET_PIP_URL, VENDOR / "get-pip.py")
 
 
@@ -210,7 +225,7 @@ def fetch_wheels(repo: Path) -> bool:
     py3-none-any, который годится и для 3.14. Иначе на машине пользователя
     pip попытался бы собрать их из исходников, а это лишний риск.
     """
-    head("4/7  Колёса pip → vendor\\wheels\\")
+    head("4/8  Колёса pip → vendor\\wheels\\")
     WHEELS.mkdir(parents=True, exist_ok=True)
     requirements = APP / "requirements.txt"
     if not requirements.exists():
@@ -257,41 +272,58 @@ def fetch_wheels(repo: Path) -> bool:
 
 
 def fetch_model() -> bool:
-    head("5/7  Модель Vosk → vendor\\models\\")
+    head("5/8  Модель Vosk → vendor\\models\\")
     return download(VOSK_URL, VENDOR / "models" / VOSK_ZIP)
 
 
 def fetch_voices(repo: Path) -> bool:
-    """Голоса качает сам проект (voices.py), мы только забираем результат."""
-    head("6/7  Голоса Piper → vendor\\voices\\")
+    """Голоса качает сам проект (voices.py), мы только забираем результат.
+
+    Каждый голос — отдельная галочка в установщике, поэтому файлы должны
+    лежать в vendor\\voices\\ попарно: .onnx и .onnx.json.
+    """
+    head("6/8  Голоса Piper → vendor\\voices\\")
     target = VENDOR / "voices"
     target.mkdir(parents=True, exist_ok=True)
-
-    if any(target.glob("*.onnx")):
-        say(f"  уже есть: {len(list(target.glob('*.onnx')))} голос(ов), "
-            f"{size_mb(target):.1f} МБ")
-        return True
-
-    say(f"  качаю голос «{VOICE}» средствами проекта (нужен интернет)")
-    code = run([sys.executable, "-c",
-                f"import voices; voices.ensure('{VOICE}')"], cwd=repo)
-    if code != 0:
-        say("  [!] не удалось скачать голос")
-        return False
-
     source = repo / "data" / "voices"
-    copied = 0
-    for pattern in ("*.onnx", "*.onnx.json"):
-        for file in source.glob(pattern):
-            shutil.copy2(file, target / file.name)
-            copied += 1
-    say(f"  скопировано файлов: {copied}, {size_mb(target):.1f} МБ")
-    return copied > 0
+    ok = True
+
+    for voice in VOICES:
+        model = target / f"ru_RU-{voice}-medium.onnx"
+        conf = model.with_suffix(".onnx.json")
+        if model.exists() and conf.exists():
+            say(f"  уже есть: {voice} ({size_mb(model):.0f} МБ)")
+            continue
+
+        if not model.exists():
+            say(f"  качаю голос «{voice}» средствами проекта (нужен интернет)")
+            code = run([sys.executable, "-c",
+                        f"import voices; voices.ensure('{voice}')"], cwd=repo)
+            if code != 0:
+                say(f"  [!] не удалось скачать голос {voice}")
+                ok = False
+                continue
+
+        copied = 0
+        for file in (source / f"ru_RU-{voice}-medium.onnx",
+                     source / f"ru_RU-{voice}-medium.onnx.json"):
+            if file.exists():
+                shutil.copy2(file, target / file.name)
+                copied += 1
+        if copied == 2:
+            say(f"  скопирован голос: {voice} ({size_mb(model):.0f} МБ)")
+        else:
+            say(f"  [!] у голоса {voice} нет пары .onnx/.onnx.json")
+            ok = False
+
+    say(f"  итого: {len(list(target.glob('*.onnx')))} голос(ов), "
+        f"{size_mb(target):.1f} МБ")
+    return ok
 
 
 def copy_electron(repo: Path) -> bool:
     """Рантайм Electron: desktop\\dist — это только JS, ему нужен electron.exe."""
-    head("7/7  Рантайм окна → vendor\\electron\\")
+    head("7/8  Рантайм окна → vendor\\electron\\")
     source = repo / "desktop" / "node_modules" / "electron"
     target = VENDOR / "electron"
 
@@ -309,6 +341,57 @@ def copy_electron(repo: Path) -> bool:
     return True
 
 
+def _flatten_zip(source: Path, target: Path) -> None:
+    """Перепаковывает zip без верхней папки.
+
+    Официальный node-vXX-win-x64.zip распаковывается в папку с версией.
+    В установщике Inno не умеет «распаковать и переименовать каталог»,
+    поэтому убираем лишний уровень заранее: node.exe оказывается в корне.
+    """
+    with zipfile.ZipFile(source) as src, \
+            zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED,
+                            compresslevel=9) as dst:
+        for info in src.infolist():
+            parts = info.filename.split("/", 1)
+            if len(parts) < 2 or not parts[1]:
+                continue
+            dst.writestr(parts[1], src.read(info.filename))
+
+
+def fetch_node() -> bool:
+    """Портативный Node.js: отдельная галочка, нужен для пересборки окна."""
+    head("8/8  Node.js → vendor\\node\\")
+    folder = VENDOR / "node"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / NODE_ZIP
+
+    if target.exists() and target.stat().st_size > 1024 * 1024:
+        say(f"  уже есть: {target.name} ({size_mb(target):.1f} МБ)")
+        return True
+
+    raw = folder / f"node-v{NODE_VERSION}-win-x64.zip"
+    if not download(NODE_URL, raw):
+        return False
+
+    say("  убираю верхнюю папку из архива…")
+    try:
+        _flatten_zip(raw, target)
+    except Exception as exc:  # noqa: BLE001
+        say(f"  [!] не удалось перепаковать: {exc}")
+        target.unlink(missing_ok=True)
+        return False
+    raw.unlink(missing_ok=True)
+
+    with zipfile.ZipFile(target) as archive:
+        names = archive.namelist()
+    if "node.exe" not in names or "npm.cmd" not in names:
+        say("  [!] в архиве нет node.exe/npm.cmd — раскладка не та")
+        return False
+    say(f"  готово: {target.name} ({size_mb(target):.1f} МБ), "
+        f"файлов в архиве: {len(names)}")
+    return True
+
+
 # ------------------------------------------------------------------- check
 CHECKS = [
     ("app\\main.py", "файлы проекта"),
@@ -319,6 +402,7 @@ CHECKS = [
     ("vendor\\get-pip.py", "установщик pip"),
     ("vendor\\models\\" + VOSK_ZIP, "модель Vosk"),
     ("vendor\\electron\\dist\\electron.exe", "рантайм Electron"),
+    ("vendor\\node\\" + NODE_ZIP, "Node.js (портативный)"),
 ]
 
 
@@ -344,7 +428,12 @@ def check() -> int:
     voices = sorted((VENDOR / "voices").glob("*.onnx"))
     if voices:
         say(f"  [ok]   {'голоса Piper':26} {size_mb(VENDOR / 'voices'):7.1f} МБ  "
-            f"({len(voices)} шт.)")
+            f"({len(voices)} шт.: {', '.join(v.stem.split('-')[1] for v in voices)})")
+        for model in voices:
+            if not model.with_suffix(".onnx.json").exists():
+                say(f"  [НЕТ]  у голоса {model.name} нет .onnx.json — "
+                    "Piper его не загрузит")
+                problems += 1
     else:
         say(f"  [НЕТ]  {'голоса Piper':26} {'':7}     vendor\\voices\\*.onnx")
         problems += 1
@@ -361,20 +450,20 @@ def check() -> int:
 
 
 def main() -> int:
-    global VOICE
+    global VOICES
     parser = argparse.ArgumentParser(description="Подготовка installer\\")
     parser.add_argument("--check", action="store_true", help="только отчёт")
     parser.add_argument("--repo", type=Path, default=None, help="папка проекта")
     parser.add_argument("--skip-app", action="store_true", help="не трогать app\\")
-    parser.add_argument("--voice", default=VOICE,
-                        help=f"голос Piper в установщик (по умолчанию {VOICE}; "
-                             "sova200, irina, kat580, mari)")
+    parser.add_argument("--voice", default="",
+                        help="дополнительные голоса через запятую "
+                             f"(по умолчанию {', '.join(VOICES)}; "
+                             "ещё есть sova200, irina, kat580, dmitri, denis, ruslan)")
     args = parser.parse_args()
 
-    VOICE = args.voice.strip().lower()
-    if not (ROOT / "vendor" / "voices").exists() and not VOICE:
-        say("[!] Пустое имя голоса")
-        return 1
+    if args.voice.strip():
+        extra = tuple(v.strip().lower() for v in args.voice.split(",") if v.strip())
+        VOICES = tuple(dict.fromkeys((*VOICES, *extra)))
 
     if args.check:
         return 1 if check() else 0
@@ -402,6 +491,7 @@ def main() -> int:
     ok = fetch_model() and ok
     ok = fetch_voices(repo) and ok
     ok = copy_electron(repo) and ok
+    ok = fetch_node() and ok
 
     say()
     check()
