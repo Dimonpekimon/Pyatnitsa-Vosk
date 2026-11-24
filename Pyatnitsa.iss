@@ -141,7 +141,7 @@ VersionInfoVersion=3.7.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} — установщик (всё внутри, offline)
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=3.6.0.0
+VersionInfoProductVersion=3.7.0.0
 VersionInfoCopyright=Copyright (c) 2026 {#MyAppPublisher}
 
 [Languages]
