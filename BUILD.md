@@ -1,4 +1,4 @@
-# Сборка установщика «Пятница 3.6»
+# Сборка установщика «Пятница 3.7»
 
 Установщик автономный: Python 3.14, pip-пакеты, модель Vosk, голоса Piper и
 рантайм Electron лежат внутри `.exe`. Пользователю не нужны ни интернет, ни
@@ -61,7 +61,7 @@ installer\
 │     └─ dist\                electron.exe + locales + dll + resources ~250 МБ
 │
 └─ output\                    сюда Inno кладёт готовый установщик
-   └─ Pyatnitsa-3.6-x64-setup.exe
+   └─ Pyatnitsa-3.7-x64-setup.exe
 ```
 
 > `vendor\` в git не кладётся — 570 МБ бинарников. Наполняется одной командой
@@ -170,7 +170,7 @@ python prepare_vendor.py --check
 "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" Pyatnitsa.iss
 ```
 
-Итог: `installer\output\Pyatnitsa-3.6-x64-setup.exe`.
+Итог: `installer\output\Pyatnitsa-3.7-x64-setup.exe`.
 
 Сжатие `lzma2/max` на 570 МБ занимает 20–40 секунд на быстрой машине и до
 нескольких минут на слабой. Готовый файл — примерно 250–350 МБ.

@@ -169,9 +169,28 @@ class MediaHandlers:
             return "Что скопировать, сэр?"
         return self.actions.clipboard_set(text)
 
-    def _h_media_play(self, _raw, _alias) -> str:
+    def _h_media_play(self, raw, alias) -> str:
+        """«Включи музыку» — продолжить; «включи музыку рамштайн» — включить трек.
+
+        Синоним команды короткий, поэтому название песни остаётся в остатке
+        фразы. Если остаток — не другая команда («включи музыку погромче»),
+        считаем его названием и открываем трек в браузере.
+        """
+        query = self._music_leftover(raw, alias)
+        if query and self.match_intent(query)[0] is None:
+            return self.actions.play_music(query)
         self.actions.media_key(config.VK_MEDIA_PLAY_PAUSE)
         return "Воспроизведение."
+
+    @staticmethod
+    def _music_leftover(raw: str, alias: str) -> str:
+        """Что осталось от фразы после синонима: «включи музыку ду хаст» -> «ду хаст»."""
+        text = normalize_text(raw)
+        if alias:
+            text = text.replace(normalize_text(alias), " ")
+        words = [word for word in text.split()
+                 if word not in ("пожалуйста", "плиз", "сэр", "мне", "пожалуй")]
+        return " ".join(words).strip(" ,.-")
 
     def _h_media_pause(self, _raw, _alias) -> str:
         self.actions.media_key(config.VK_MEDIA_PLAY_PAUSE)

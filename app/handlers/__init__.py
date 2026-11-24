@@ -8,10 +8,11 @@
 from __future__ import annotations
 
 from .apps import AppHandlers
+from .creative import CreativeHandlers
 from .dialog import DialogHandlers
 from .media import MediaHandlers
 from .org import OrgHandlers
 from .system import SystemHandlers
 
-__all__ = ["AppHandlers", "DialogHandlers", "MediaHandlers", "OrgHandlers",
-           "SystemHandlers"]
+__all__ = ["AppHandlers", "CreativeHandlers", "DialogHandlers", "MediaHandlers",
+           "OrgHandlers", "SystemHandlers"]

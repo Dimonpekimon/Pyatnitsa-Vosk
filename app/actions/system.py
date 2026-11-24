@@ -21,7 +21,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import config
-from utils import human_duration, log, normalize_text, plural_ru
+from utils import contains_word, human_duration, log, normalize_text, plural_ru
 
 from .failures import note as _fail
 
@@ -126,7 +126,12 @@ class SystemMixin:
 
     def cancel_shutdown(self) -> str:
         try:
+            # errors="replace": Windows пишет в консоль кодировкой OEM (cp866),
+            # и без этого поток чтения падал с UnicodeDecodeError, когда
+            # отменять было нечего. На результат это не влияет — важен код
+            # возврата.
             result = subprocess.run(["shutdown", "/a"], capture_output=True, text=True,
+                                    errors="replace",
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if result.returncode == 0:
                 return "Отменил выключение, сэр."
@@ -179,15 +184,32 @@ class SystemMixin:
 
     @classmethod
     def _title_ratio(cls, needle: str, title: str) -> float:
-        """Насколько заголовок окна похож на названное имя (0..1)."""
+        """Насколько заголовок окна похож на названное имя (0..1).
+
+        Оценка ступенчатая, а не «вхождение = единица»: иначе «Telegram» и
+        «Telegram — Иван» получали бы одинаковый балл, и выбиралось бы окно,
+        которое просто выше в Z-порядке. Точное имя должно побеждать
+        заголовок с хвостом, а прямое вхождение — похожесть по буквам.
+        """
         variants = cls._WINDOW_SYNONYMS.get(needle, ())
         best = 0.0
         for variant in (needle, *variants):
             if not variant:
                 continue
-            if variant in title:
+            if title == variant:
                 return 1.0
-            best = max(best, SequenceMatcher(None, variant, title).ratio())
+            if title.startswith(variant):
+                # Чем короче хвост, тем ближе окно к названному:
+                # «Telegram (2)» точнее, чем «Telegram — Иван».
+                score = 0.9 + 0.1 * len(variant) / len(title)
+            elif contains_word(title, variant):
+                score = 0.85
+            elif variant in title:
+                score = 0.8
+            else:
+                # Похожесть по буквам не должна перебивать прямое вхождение.
+                score = min(0.79, SequenceMatcher(None, variant, title).ratio())
+            best = max(best, score)
         return best
 
     def focus_window(self, name: str) -> str:

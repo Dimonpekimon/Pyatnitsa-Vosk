@@ -19,8 +19,39 @@ from utils import log, normalize_text, plural_ru, words_to_number
 
 
 class OrgHandlers:
-    def _h_joke(self, _raw, _alias) -> str:
+    #: Служебные слова, которые не являются темой шутки.
+    _JOKE_FILLERS = frozenset({
+        "расскажи", "расскажите", "мне", "пожалуйста", "плиз", "сэр", "пожалуй",
+        "пятница", "шутку", "шутка", "шутки", "анекдот", "анекдоты", "про",
+        "о", "об", "обо", "на", "тему", "что", "нибудь",
+    })
+
+    def _h_joke(self, raw, alias) -> str:
+        """Шутка: с темой — от нейросети, без темы — из банка реплик.
+
+        Банк хорош тем, что работает без интернета, но на «расскажи шутку про
+        кота» он отвечал шуткой про программистов. Поэтому тему отдаём модели,
+        а её отказ молча возвращает банк.
+        """
+        topic = self._joke_topic(raw, alias)
+        if topic:
+            try:
+                return self.brain.ask(
+                    f"Расскажи короткий смешной анекдот на русском про {topic}. "
+                    "Одно-два предложения, без вступления и без пояснений.",
+                    remember=False)
+            except BrainUnavailable as exc:
+                log(f"Шутка по теме недоступна: {exc}", "warn")
         return ResponseBank.get("joke")
+
+    @classmethod
+    def _joke_topic(cls, raw: str, alias: str) -> str:
+        """Тема шутки из фразы: «расскажи шутку про кота» -> «кота»."""
+        text = normalize_text(raw)
+        if alias:
+            text = text.replace(normalize_text(alias), " ")
+        words = [word for word in text.split() if word not in cls._JOKE_FILLERS]
+        return " ".join(words).strip(" ,.-")[:60]
 
     def _h_status(self, _raw, _alias) -> str:
         return self.status()

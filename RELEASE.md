@@ -1,6 +1,6 @@
 # Экспериментальный релиз на GitHub
 
-Цель: выложить `Pyatnitsa-3.6-x64-setup.exe` и `LICENSE` как assets
+Цель: выложить `Pyatnitsa-3.7-x64-setup.exe` и `LICENSE` как assets
 pre-release, чтобы человек скачал один файл и поставил ассистента.
 
 ---
@@ -9,7 +9,7 @@ pre-release, чтобы человек скачал один файл и пос�
 
 | Файл | Откуда взять | Размер |
 |---|---|---|
-| `Pyatnitsa-3.6-x64-setup.exe` | `installer\output\` после компиляции | ~250–350 МБ |
+| `Pyatnitsa-3.7-x64-setup.exe` | `installer\output\` после компиляции | ~250–350 МБ |
 | `LICENSE` | `installer\app\LICENSE` | 2 КБ |
 
 Исходники GitHub приложит сам («Source code (zip)» / «(tar.gz)») — их трогать
@@ -20,8 +20,8 @@ pre-release, чтобы человек скачал один файл и пос�
 ## 2. Тег
 
 ```bat
-git tag -a experimental-v3.6-installer -m "Пятница 3.6: экспериментальный установщик (всё внутри)"
-git push origin experimental-v3.6-installer
+git tag -a experimental-v3.7-installer -m "Пятница 3.7: экспериментальный установщик (всё внутри)"
+git push origin experimental-v3.7-installer
 ```
 
 Тег можно создать и в интерфейсе GitHub при черновике релиза (поле
@@ -35,12 +35,12 @@ git push origin experimental-v3.6-installer
 1. Открыть `https://github.com/Dimonpekimon/Pyatnitsa-Vosk`.
 2. Справа, в блоке **Releases** → **Draft a new release**
    (или сразу `https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/new`).
-3. **Choose a tag** → ввести `experimental-v3.6-installer` →
-   «+ Create new tag: experimental-v3.6-installer on publish».
+3. **Choose a tag** → ввести `experimental-v3.7-installer` →
+   «+ Create new tag: experimental-v3.7-installer on publish».
 4. **Target**: `main`.
 5. **Release title**:
    ```
-   Пятница 3.6 — экспериментальный установщик (Windows)
+   Пятница 3.7 — экспериментальный установщик (Windows)
    ```
 6. **Describe this release** — вставить текст из раздела 4 ниже.
 7. **Attach binaries** (блок внизу формы, «Attach binaries by dropping them
@@ -57,6 +57,10 @@ git push origin experimental-v3.6-installer
 ---
 
 ## 4. Текст описания релиза (копировать целиком)
+
+Актуальный текст для 3.7 лежит в отдельном файле — `installer\release-notes.md`.
+Он же подставляется в `gh release create --notes-file`. Блок ниже — прошлый
+текст 3.7-установщика, оставлен как образец стиля.
 
 ```markdown
 > **Экспериментальная сборка.** Ставится одним файлом, но пока не обкатана
@@ -104,7 +108,7 @@ git push origin experimental-v3.6-installer
 
 ## Установка
 
-1. Скачать `Pyatnitsa-3.6-x64-setup.exe`.
+1. Скачать `Pyatnitsa-3.7-x64-setup.exe`.
 2. Запустить. Windows SmartScreen может показать «Windows защитила ваш
    компьютер» — установщик не подписан сертификатом, это ожидаемо:
    **«Подробнее» → «Всё равно запустить»**.
@@ -138,7 +142,7 @@ git push origin experimental-v3.6-installer
 **Простой путь — установщик.** Один файл, интернет не нужен, Python и
 Node.js не нужны, права администратора не нужны:
 
-➡️ **[Скачать установщик (экспериментальная сборка)](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/tag/experimental-v3.6-installer)**
+➡️ **[Скачать установщик (экспериментальная сборка)](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/tag/experimental-v3.7-installer)**
 
 Запустить → «Подробнее» → «Всё равно запустить» (установщик не подписан) →
 принять лицензию → «Далее» → «Установить». Появится ярлык «Пятница».
@@ -172,10 +176,10 @@ Node.js не нужны, права администратора не нужны
 ## 6. Через `gh` CLI (если удобнее консоль)
 
 ```bat
-gh release create experimental-v3.6-installer ^
-  "installer\output\Pyatnitsa-3.6-x64-setup.exe" ^
+gh release create experimental-v3.7-installer ^
+  "installer\output\Pyatnitsa-3.7-x64-setup.exe" ^
   "installer\app\LICENSE" ^
-  --title "Пятница 3.6 — экспериментальный установщик (Windows)" ^
+  --title "Пятница 3.7 — экспериментальный установщик (Windows)" ^
   --notes-file installer\release-notes.md ^
   --prerelease
 ```

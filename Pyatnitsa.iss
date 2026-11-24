@@ -26,7 +26,7 @@
 ; ============================================================================
 
 #define MyAppName "Пятница"
-#define MyAppVersion "3.6"
+#define MyAppVersion "3.7"
 #define MyAppPublisher "Dimonpekimon"
 #define MyAppURL "https://github.com/Dimonpekimon/Pyatnitsa-Vosk"
 #define MyExeName "Пятница.exe"
@@ -137,7 +137,7 @@ SetupLogging=yes
 CloseApplications=yes
 RestartApplications=no
 CloseApplicationsFilter=*.exe,*.dll,*.py
-VersionInfoVersion=3.6.0.0
+VersionInfoVersion=3.7.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} — установщик (всё внутри, offline)
 VersionInfoProductName={#MyAppName}

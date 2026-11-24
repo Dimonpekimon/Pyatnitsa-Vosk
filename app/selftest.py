@@ -24,6 +24,7 @@ import events
 import pyatnitsa_core
 import make_commands_list
 import make_shortcut
+import music
 from scheduler import Scheduler
 import scenarios
 import speech
@@ -323,6 +324,105 @@ def main() -> int:
     check("фразы не перехватывают друг друга", collisions, {})
     phrase_total = sum(len(intent.aliases) for intent in INTENTS)
     check("реестр не потерял старые формулировки", phrase_total >= 1633, True)
+
+    # ---------------- Музыка по названию ----------------
+    # Поиск трека проверяется без сети: страница подменяется строкой, а
+    # загрузка — функцией. Иначе тест зависел бы от YouTube и от интернета.
+    section("Музыка по названию")
+    check("запрос кодируется в адресе поиска",
+          "search_query=%D0%B4%D1%83+%D1%85%D0%B0%D1%81%D1%82" in music.search_url("ду хаст"),
+          True)
+    check("кавычки и вежливость из названия убраны",
+          music.clean_query("«Ду хаст», пожалуйста"), "Ду хаст")
+    page = ('<script>var ytInitialData = {"contents":[{"videoRenderer":{'
+            '"videoId":"W3q8Od5qJio","title":{"runs":[{"text":'
+            '"Rammstein - Du Hast (Official 4K Video)"}]}}}]};</script>')
+    track = music.parse_track(page)
+    check("первый трек разобран",
+          (track.video_id, track.title) if track else None,
+          ("W3q8Od5qJio", "Rammstein - Du Hast (Official 4K Video)"))
+    check("ссылка ведёт на ролик",
+          track.url if track else None,
+          "https://www.youtube.com/watch?v=W3q8Od5qJio")
+    check("пустая страница — трека нет", music.parse_track("<html></html>"), None)
+    music.reset_cache()
+    check("сеть молчит — трек не найден",
+          music.resolve("что угодно", fetch=lambda url, timeout: ""), None)
+    music.reset_cache()
+    found = music.resolve("ду хаст", fetch=lambda url, timeout: page)
+    check("поиск можно подменить в тесте",
+          found.video_id if found else None, "W3q8Od5qJio")
+    # Кэш уже заполнен предыдущей проверкой — play_url не пойдёт в сеть.
+    play_url, play_title = music.play_url("ду хаст")
+    check("трек открывается сразу играющим", play_url.endswith("&autoplay=1"), True)
+    check("название трека известно", play_title.startswith("Rammstein"), True)
+    check("длинное название укорачивается для голоса",
+          music.short_title("Rammstein - Du Hast (Official 4K Video)"),
+          "Rammstein - Du Hast")
+    yandex_url, yandex_title = music.play_url("молчат дома", service="yandex")
+    check("Яндекс.Музыка открывает поиск",
+          yandex_url.startswith("https://music.yandex.ru/search?text="), True)
+    check("у поиска нет названия трека", yandex_title, "")
+    music.reset_cache()
+
+    section("Музыка и нейрофишки: команды")
+    tricks = Pyatnitsa(mode="text", enable_tts=False)
+    played: list = []
+    tricks.actions.play_music = (lambda query, reason="":
+                                 played.append(query) or "[музыка]")
+    tricks.actions.media_key = lambda code: played.append("клавиша")
+    tricks.process("включи песню ду хаст", channel="api")
+    check("название песни доходит до браузера", played[-1], "ду хаст")
+    tricks.process("включи песню группы рамштайн", channel="api")
+    check("слово «группы» в название не попадает", played[-1], "рамштайн")
+    tricks.process("включи музыку", channel="api")
+    check("«включи музыку» — это клавиша play, а не поиск", played[-1], "клавиша")
+    tricks.process("включи музыку рамштайн", channel="api")
+    check("название после «включи музыку» тоже играет", played[-1], "рамштайн")
+    tricks.process("включи эси диси", channel="api")
+    check("«включи <исполнитель>» без слова «песня» играет", played[-1], "эси диси")
+    tricks.brain.ask = lambda text, **kwargs: "[модель]"
+    check("«включи свет» не превращается в песню",
+          tricks.process("включи свет", channel="api"), "[модель]")
+    tricks.brain.ask = lambda text, **kwargs: "Rammstein — Du Hast"
+    tricks.process("включи что-нибудь", channel="api")
+    check("под настроение играет выбор модели", played[-1], "Rammstein — Du Hast")
+    tricks.brain.ask = lambda text, **kwargs: "Извините, не могу подобрать"
+    tricks.process("включи что-нибудь", channel="api")
+    check("отговорка модели заменяется готовым запросом",
+          "playlist" in played[-1] or "lofi" in played[-1], True)
+
+    tricks.brain.ask = lambda text, **kwargs: "Он висит на стене.\nОтвет: часы"
+    check("загадка читается без ответа",
+          tricks.process("загадай загадку", channel="api"), "Он висит на стене.")
+    check("ответ выдаётся отдельной командой",
+          tricks.process("скажи ответ", channel="api"), "Ответ: часы.")
+    tricks.brain.ask = lambda text, **kwargs: "Что это? Ответ: гроб"
+    check("ответ в той же строке тоже прячется",
+          tricks.process("загадай загадку", channel="api"), "Что это?")
+    check("и выдаётся по команде",
+          tricks.process("скажи ответ", channel="api"), "Ответ: гроб.")
+    tricks.brain.ask = lambda text, **kwargs: "Просто загадка без ответа."
+    tricks.process("загадай загадку", channel="api")
+    check("загадка без ответа — честный отказ",
+          tricks.process("скажи ответ", channel="api"),
+          "Ответа у меня нет, сэр: эта загадка пришла без ответа.")
+    prompts: list = []
+    tricks.brain.ask = lambda text, **kwargs: prompts.append(text) or "готово"
+    tricks.process("сочини стих про осень", channel="api")
+    check("тема стиха попадает в промпт", "Тема: осень." in prompts[-1], True)
+    tricks.process("расскажи шутку про кота", channel="api")
+    check("шутка с темой уходит модели", "про кота" in prompts[-1], True)
+    tricks.brain.ask = lambda text, **kwargs: "Кот и программист"
+    check("шутка без темы остаётся из банка",
+          tricks.process("расскажи шутку", channel="api") in ResponseBank._responses["joke"],
+          True)
+    check("промпт запрещает врать о действиях",
+          "не говори, что уже включила" in config.LLM_SYSTEM_PROMPT, True)
+    check("загадка без вопроса об ответе не выдумывает ответ",
+          Pyatnitsa(mode="text", enable_tts=False).process("скажи ответ", channel="api"),
+          "Я ещё не загадывала загадку, сэр. Скажите «загадай загадку» — "
+          "и я спрячу ответ.")
 
     # ---------------- A1: «что ты услышала» ----------------
     section("A1: что ты услышала")
@@ -1396,8 +1496,9 @@ def main() -> int:
     check("пауза после озвучки задана", config.MIC_CLEAR_GUARD > 0, True)
     check("долгие команды помечены для отбивки",
           sorted(Pyatnitsa._SLOW_INTENTS),
-          ["analyze_screen", "briefing", "convert", "currency", "find_file",
-           "read_screen", "search", "weather"])
+          ["ai_compliment", "ai_fact", "ai_poem", "ai_riddle", "ai_toast",
+           "analyze_screen", "briefing", "convert", "currency", "find_file",
+           "music_mood", "music_play", "read_screen", "search", "weather"])
     check("у оратора общий пульс громкости",
           hasattr(tts.Speaker(enabled=False), "_emit_level"), True)
     check("piper не ищет несуществующий атрибут",
@@ -1730,7 +1831,11 @@ def main() -> int:
           voices.model_path("irina").name, "ru_RU-irina-medium.onnx")
     check("темп голоса в разумных пределах",
           all(0.5 <= info["speed"] <= 2.0 for info in voices.VOICE_CATALOG.values()), True)
-    check("женский голос скачан", voices.is_installed("irina"), True)
+    # Голос в проекте настраивается (PIPER_VOICE), поэтому проверяем не
+    # конкретный «irina», а сам факт: хоть один женский голос скачан.
+    check("женский голос скачан",
+          any(voices.is_installed(k) for k, info in voices.VOICE_CATALOG.items()
+              if info["gender"] == "female"), True)
     check("голос по умолчанию скачан",
           voices.is_installed(voices.DEFAULT_VOICE), True)
     check("у каждого голоса есть адрес загрузки",

@@ -27,6 +27,7 @@ from .info import (
     _strip_preposition,
 )
 from .media import SCREENSHOT_TIMEOUT_SEC, MediaMixin
+from .music import MusicMixin
 from .system import SystemMixin
 
 __all__ = [
@@ -48,7 +49,7 @@ __all__ = [
 ]
 
 
-class Actions(SystemMixin, AppsMixin, MediaMixin, InfoMixin):
+class Actions(SystemMixin, AppsMixin, MediaMixin, InfoMixin, MusicMixin):
     """Фасад над доменами. Порядок наследования задаёт поиск метода."""
 
     def __init__(self):

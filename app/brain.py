@@ -1,17 +1,21 @@
 # -*- coding: utf-8 -*-
 """«Мозг» Пятницы — внешняя LLM.
 
-По умолчанию используется Gemini (``gemini-3.5-flash``): она быстро отвечает
-по-русски, понимает картинки и доступна на бесплатном тарифе. Модель задаётся
-настройкой ``GEMINI_MODEL``, список запасных — ``GEMINI_FALLBACK_MODELS``.
+Рабочая связка (см. ``pyatnitsa_settings.json``): OpenAI-совместимый шлюз
+``https://anymodel.org/v1`` и модель ``ag/gemini-3.8-flash-low`` — это Gemini
+3.8 Flash с минимальным «размышлением», то есть самый быстрый вариант для
+голосового диалога. Уровень можно поднять, поменяв одну строку в настройках:
+``ag/gemini-3.8-flash-medium`` (умнее, но ~2 с медленнее) или
+``ag/gemini-3.8-flash-high``.
 
-Второй режим — любой OpenAI-совместимый шлюз (``/v1/chat/completions``):
-``LLM_PROVIDER = "openai"``, ``LLM_API_BASE``, ``LLM_MODEL``. Нужен там, где
-Google блокирует регион: российские шлюзы (polza.ai, VseGPT, ProxyAPI, 1app)
-работают без VPN.
+Всё, что относится к моделям, берётся из настроек: ``LLM_MODEL`` — основная,
+``GEMINI_FALLBACK_MODELS`` — запасные (если основная недоступна или шлюз
+вернул 5xx, берётся следующая). Ключ — ``LLM_API_KEY``, иначе
+``GEMINI_API_KEY``; в репозиторий он не попадает.
 
-Ключ берётся из ``pyatnitsa_settings.json`` (``LLM_API_KEY``, иначе
-``GEMINI_API_KEY``) или из переменных окружения. В репозиторий не попадает.
+Второй режим — родной протокол Google (``LLM_PROVIDER = "gemini"``,
+``/v1beta/models/<model>:generateContent``). Оставлен на случай прямого ключа
+из Google AI Studio.
 """
 
 from __future__ import annotations
@@ -43,7 +47,15 @@ _MARKDOWN_PATTERNS = [
 # Картинку больше этого размера отправлять накладно: запрос получается
 # тяжёлым, а бесплатный тариф считает входные токены. Уменьшаем перед отправкой.
 _MAX_INLINE_IMAGE_BYTES = 3_500_000
-_MAX_IMAGE_SIDE = 1600
+_MAX_IMAGE_SIDE = 1280
+
+# Шлюзы за Cloudflare (anymodel.org) режут запросы с библиотечным User-Agent:
+# «requests/2.x» получает 403 error code: 1010 ещё до авторизации. Поэтому
+# представляемся обычным браузером — на протокол это не влияет.
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 def plain_text(text: str) -> str:
@@ -73,6 +85,7 @@ class Brain:
         # Gemini — внешний сервис, поэтому системный прокси здесь как раз нужен
         # (в отличие от прежней локальной Ollama, где он всё ломал).
         self._session.trust_env = True
+        self._session.headers.update({"User-Agent": _BROWSER_UA})
         # Запасной сеанс без прокси. Создаётся только если прокси не ответил.
         self._direct: requests.Session | None = None
         self._available: bool | None = None
@@ -88,6 +101,7 @@ class Brain:
         if self._direct is None:
             session = requests.Session()
             session.trust_env = False      # игнорировать HTTPS_PROXY и настройки Windows
+            session.headers.update({"User-Agent": _BROWSER_UA})
             self._direct = session
         return self._direct
 
@@ -478,9 +492,11 @@ class Brain:
                     f"Нет связи с {self.api_base} ({exc.__class__.__name__})."
                 ) from exc
             if response.status_code == 429:
-                raise BrainUnavailable(
-                    "Лимит шлюза исчерпан. Подождите минуту и повторите."
-                )
+                # Лимит считается отдельно для каждой модели, поэтому занятая
+                # модель — повод взять запасную, а не сдаваться. Иначе на
+                # бесплатном тарифе (2 запроса в минуту) ассистент замолкал бы
+                # уже на второй реплике разговора.
+                raise _TryNextModel(f"Лимит модели «{model}» исчерпан.")
 
         if response.status_code in (401, 403):
             raise BrainUnavailable(
@@ -544,13 +560,11 @@ class Brain:
         for candidate in candidates:
             if self.provider == "openai":
                 messages = self._messages_openai(prompt, image_b64, image_mime)
-                # lambda намеренно: m=candidate фиксирует текущую модель в
-                # цикле, а def внутри цикла читается хуже.
-                attempt = lambda m=candidate: self._post_openai(m, messages, temperature)  # noqa: E731
+                attempt = lambda m=candidate: self._post_openai(m, messages, temperature)
             else:
                 payload = self._payload(prompt, image_b64=image_b64,
                                         image_mime=image_mime, temperature=temperature)
-                attempt = lambda m=candidate: self._post(m, payload)  # noqa: E731
+                attempt = lambda m=candidate: self._post(m, payload)
             try:
                 data = attempt()
                 used_model = candidate
@@ -728,23 +742,43 @@ def _block_reason(data: dict) -> str:
 
 
 def _prepare_image(image_path: Path) -> tuple[str, str]:
-    """Готовит картинку к отправке: при необходимости сжимает и уменьшает."""
-    data = Path(image_path).read_bytes()
+    """Готовит картинку к отправке: всегда уменьшает и сжимает.
+
+    Скриншот 1920×1080 в PNG весит ~5 МБ, а в токенах это под 350 000 — на
+    таком запросе улетает весь баланс ключа, и шлюз отвечает 402. Поэтому
+    картинку всегда прогоняем через PIL: ужимаем длинную сторону до 1280 px и
+    сохраняем в JPEG. Текст на скриншоте при этом остаётся читаемым, а запрос
+    стоит ~1 500 токенов вместо 350 000.
+
+    Если PIL нет или файл не читается — отправляем как есть (лучше дорого,
+    чем никак).
+    """
+    image_path = Path(image_path)
+    data = image_path.read_bytes()
     mime = mimetypes.guess_type(str(image_path))[0] or "image/png"
 
-    if len(data) > _MAX_INLINE_IMAGE_BYTES:
-        try:
-            from PIL import Image
+    try:
+        from PIL import Image
 
-            with Image.open(image_path) as image:
+        with Image.open(image_path) as image:
+            width, height = image.size
+            longest = max(width, height)
+            if longest > _MAX_IMAGE_SIDE:
+                image.thumbnail((_MAX_IMAGE_SIDE, _MAX_IMAGE_SIDE),
+                                Image.LANCZOS)
+            # PNG без прозрачности смысла не имеет: JPEG в разы легче.
+            if image.mode not in ("RGB", "L"):
                 image = image.convert("RGB")
-                image.thumbnail((_MAX_IMAGE_SIDE, _MAX_IMAGE_SIDE))
-                buffer = io.BytesIO()
-                image.save(buffer, "JPEG", quality=85, optimize=True)
-            data = buffer.getvalue()
-            mime = "image/jpeg"
-            log(f"Скриншот сжат для отправки: {len(data) // 1024} КБ.", "debug")
-        except Exception as exc:  # noqa: BLE001
-            log(f"Не удалось сжать картинку: {exc}", "debug")
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=85, optimize=True)
+        prepared = buffer.getvalue()
+        # Если PNG и так был крошечным, перекодирование могло сделать хуже.
+        if len(prepared) < len(data) or len(data) > _MAX_INLINE_IMAGE_BYTES:
+            log(f"Картинка сжата для отправки: {len(data) // 1024} КБ -> "
+                f"{len(prepared) // 1024} КБ, {image.size[0]}×{image.size[1]}.",
+                "debug")
+            return base64.b64encode(prepared).decode("ascii"), "image/jpeg"
+    except Exception as exc:  # noqa: BLE001
+        log(f"Не удалось сжать картинку: {exc}", "debug")
 
     return base64.b64encode(data).decode("ascii"), mime
