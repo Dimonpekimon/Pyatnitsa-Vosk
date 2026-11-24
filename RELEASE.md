@@ -20,8 +20,8 @@ pre-release, чтобы человек скачал один файл и пос�
 ## 2. Тег
 
 ```bat
-git tag -a experimental-v3.7-installer -m "Пятница 3.7: экспериментальный установщик (всё внутри)"
-git push origin experimental-v3.7-installer
+git tag -a v3.7 -m "Пятница 3.7: установщик для Windows (всё внутри)"
+git push origin v3.7
 ```
 
 Тег можно создать и в интерфейсе GitHub при черновике релиза (поле
@@ -35,24 +35,25 @@ git push origin experimental-v3.7-installer
 1. Открыть `https://github.com/Dimonpekimon/Pyatnitsa-Vosk`.
 2. Справа, в блоке **Releases** → **Draft a new release**
    (или сразу `https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/new`).
-3. **Choose a tag** → ввести `experimental-v3.7-installer` →
-   «+ Create new tag: experimental-v3.7-installer on publish».
+3. **Choose a tag** → ввести `v3.7` →
+   «+ Create new tag: v3.7 on publish».
 4. **Target**: `main`.
 5. **Release title**:
    ```
-   Пятница 3.7 — экспериментальный установщик (Windows)
+   Пятница 3.7 — установщик для Windows
    ```
 6. **Describe this release** — вставить текст из раздела 4 ниже.
 7. **Attach binaries** (блок внизу формы, «Attach binaries by dropping them
    here or selecting them»): перетащить установщик и `LICENSE`.
    Дождаться, пока загрузка дойдёт до 100 % — 520 МБ на домашнем канале
    грузятся минутами, и если закрыть вкладку раньше, файл не прикрепится.
-8. Галочка **«Set as a pre-release»** — обязательно.
-   (Галочку «Set as the latest release» при этом не ставить.)
+8. Галочка **«Set as the latest release»** — поставить.
+   Pre-release не отмечать: это единственная актуальная версия 3.7.
 9. **Publish release**.
 
-Проверка после публикации: релиз помечен оранжевой плашкой *Pre-release*,
-у него два asset'а, ссылка на установщик скачивается целиком.
+Проверка после публикации: релиз помечен как *Latest*, у него два asset'а,
+ссылка на установщик скачивается целиком, а в списке релизов нет второй
+записи с версией 3.7.
 
 ---
 
@@ -143,7 +144,7 @@ git push origin experimental-v3.7-installer
 **Простой путь — установщик.** Один файл, интернет не нужен, Python и
 Node.js не нужны, права администратора не нужны:
 
-➡️ **[Скачать установщик (экспериментальная сборка)](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/tag/experimental-v3.7-installer)**
+➡️ **[Скачать установщик 3.7](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/releases/tag/v3.7)**
 
 Запустить → «Подробнее» → «Всё равно запустить» (установщик не подписан) →
 принять лицензию → «Далее» → «Установить». Появится ярлык «Пятница».
@@ -151,8 +152,9 @@ Node.js не нужны, права администратора не нужны
 ([взять здесь](https://aistudio.google.com/apikey)); его можно пропустить и
 ввести позже. Распознавание речи и озвучка работают офлайн.
 
-> ⚠️ Это экспериментальная сборка (pre-release). Если что-то пошло не так —
-> `%LOCALAPPDATA%\Pyatnitsa\data\install.log` и Issue с этим файлом.
+> ⚠️ Установщик не подписан сертификатом — SmartScreen предупредит, это
+> ожидаемо. Если что-то пошло не так — `%LOCALAPPDATA%\Pyatnitsa\data\install.log`
+> и Issue с этим файлом.
 
 **Ручная установка** (для разработки, нужен Python 3.10+ и Node.js) —
 см. раздел ниже.
@@ -177,12 +179,12 @@ Node.js не нужны, права администратора не нужны
 ## 6. Через `gh` CLI (если удобнее консоль)
 
 ```bat
-gh release create experimental-v3.7-installer ^
+gh release create v3.7 ^
   "installer\output\Pyatnitsa-3.7-x64-setup.exe" ^
   "installer\app\LICENSE" ^
-  --title "Пятница 3.7 — экспериментальный установщик (Windows)" ^
+  --title "Пятница 3.7 — установщик для Windows" ^
   --notes-file installer\release-notes.md ^
-  --prerelease
+  --latest
 ```
 
 Текст описания из раздела 4 сохранить в `installer\release-notes.md`.

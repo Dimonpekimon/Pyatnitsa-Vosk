@@ -92,7 +92,7 @@
 AppId={{8F3C2A14-7B6E-4D2A-9C1F-5E7A9D3B6C21}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion} (экспериментальная сборка)
+AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
