@@ -1,0 +1,10 @@
+# Модели и предзаписанные фразы не коммитятся: они скачиваются
+# командой `run_v2.bat --fetch-models` и собираются при первом запуске.
+data/models/
+data/phrases/
+data/keywords.txt
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc

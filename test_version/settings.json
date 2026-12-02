@@ -1,0 +1,59 @@
+{
+  "audio": {
+    "sample_rate": 16000,
+    "frame_samples": 512,
+    "preroll_sec": 1.2,
+    "max_queued_frames": 200,
+    "max_frame_age_sec": 0.75
+  },
+
+  "vad": {
+    "enabled": true,
+    "model_file": "silero_vad.onnx",
+    "threshold": 0.5,
+    "min_silence_sec": 0.45,
+    "min_speech_sec": 0.2,
+    "start_timeout_sec": 5.0
+  },
+
+  "kws": {
+    "enabled": true,
+    "keywords": ["пятница", "джарвис"],
+    "score": 2.0,
+    "threshold": 0.25,
+    "num_threads": 1,
+    "debounce_sec": 0.8,
+    "gated": true,
+    "gate_sec": 3.0,
+    "replay_sec": 0.6
+  },
+
+  "stt": {
+    "engine": "sherpa",
+    "max_utterance_sec": 15.0,
+    "tail_padding_sec": 0.4
+  },
+
+  "nlu": {
+    "enabled": true,
+    "threshold": 82.0,
+    "min_chars": 3,
+    "free_form_min_chars": 12
+  },
+
+  "tts": {
+    "enabled": true,
+    "voice": "irina",
+    "cache_size": 64,
+    "wake_ack": "Слушаю, сэр.",
+    "delegate_unknown": true
+  },
+
+  "pipeline": {
+    "follow_up_sec": 12.0,
+    "follow_up_turns": 4,
+    "mic_guard_sec": 0.35,
+    "ack_delay_sec": 0.8,
+    "history_size": 50
+  }
+}
