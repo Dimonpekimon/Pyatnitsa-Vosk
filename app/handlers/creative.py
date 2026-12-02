@@ -229,7 +229,7 @@ class CreativeHandlers:
             return self.brain.ask(prompt, remember=False)
         except BrainUnavailable as exc:
             log(f"Нейрофишка «{kind}» недоступна: {exc}", "warn")
-            return ResponseBank.get("brain_offline")
+            return ResponseBank.error_phrase(exc.reason)
 
     @staticmethod
     def _creative_topic(raw: str, alias: str) -> str:
@@ -248,7 +248,7 @@ class CreativeHandlers:
             answer = self.brain.ask(_RIDDLE_PROMPT, remember=False)
         except BrainUnavailable as exc:
             log(f"Загадка недоступна: {exc}", "warn")
-            return ResponseBank.get("brain_offline")
+            return ResponseBank.error_phrase(exc.reason)
         text, hidden = self._split_riddle(answer)
         self._riddle_answer = hidden
         self._riddle_asked = True

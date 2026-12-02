@@ -7,7 +7,7 @@
 2. ставит пакеты из ``requirements.txt`` (pip);
 3. проверяет, что каждый нужный модуль действительно импортируется;
 4. скачивает голос Piper, если его модели ещё нет;
-5. проверяет модель распознавания речи (Vosk) — при ``--models`` качает её;
+5. проверяет модель распознавания речи (Sherpa-ONNX) — при ``--models`` качает её;
 6. собирает настольное окно (``desktop/``): ``npm install`` и ``npm run build``.
 
 Запуск::
@@ -15,7 +15,7 @@
     python install_dependencies.py              # поставить всё, что нужно
     python install_dependencies.py --check      # только отчёт, ничего не менять
     python install_dependencies.py --core       # только pip-пакеты
-    python install_dependencies.py --models     # ещё и скачать модель Vosk (45 МБ)
+    python install_dependencies.py --models     # ещё и скачать модель (25 МБ)
     python install_dependencies.py --no-desktop # без сборки Electron-окна
 
 Тот же запуск двойным щелчком — ``install.bat``.
@@ -30,6 +30,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# config импортируется до установки пакетов: внутри только стандартная
+# библиотека, поэтому проверка настроек не требует зависимостей.
+import config
+
 BASE_DIR = Path(__file__).resolve().parent
 REQUIREMENTS = BASE_DIR / "requirements.txt"
 
@@ -40,7 +44,7 @@ PACKAGES = (
     ("sounddevice", "sounddevice", True, "микрофон"),
     ("soundfile", "soundfile", True, "чтение WAV для распознавания"),
     ("soxr", "soxr", True, "перересемплинг 44.1/48 кГц -> 16 кГц"),
-    ("vosk", "vosk", True, "распознавание речи (Vosk)"),
+    ("sherpa_onnx", "sherpa-onnx", True, "распознавание речи (Sherpa-ONNX)"),
     ("piper", "piper-tts", True, "основной синтез речи"),
     ("edge_tts", "edge-tts", True, "резервный синтез речи"),
     ("pyttsx3", "pyttsx3", True, "офлайн-резерв синтеза (SAPI5)"),
@@ -161,8 +165,8 @@ def ensure_voice(download: bool = True) -> bool:
 
 
 def asr_model_status(download: bool) -> bool:
-    """Проверяет модель распознавания речи Vosk; при download — качает её."""
-    _head("Модель распознавания речи (Vosk)")
+    """Проверяет модель распознавания речи; при download — качает её."""
+    _head(f"Модель распознавания речи ({config.ASR_ENGINE})")
     try:
         import speech
     except Exception as exc:  # noqa: BLE001
@@ -174,10 +178,10 @@ def asr_model_status(download: bool) -> bool:
         _line("  [ok] Модель уже скачана.")
         return True
     if not download:
-        _line("  [-] Модели нет. Она скачается сама при первом запуске (~45 МБ).")
+        _line("  [-] Модели нет. Она скачается сама при первом запуске (~25 МБ).")
         _line("      Скачать сейчас: python install_dependencies.py --models")
         return True
-    _line("  Качаю модель (~45 МБ)…")
+    _line("  Качаю модель (~25 МБ)…")
     try:
         speech.ensure_model(path, allow_download=True)
     except Exception as exc:  # noqa: BLE001

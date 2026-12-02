@@ -4,7 +4,7 @@
 Отвечает за распознавание намерения (intent), выполнение команды и главный цикл
 ассистента. Вся логика действий вынесена в отдельные модули:
 
-* :mod:`speech`    — микрофон и распознавание речи (Vosk);
+* :mod:`speech`    — микрофон и распознавание речи (Sherpa-ONNX Zipformer);
 * :mod:`tts`       — озвучка;
 * :mod:`brain`     — нейросеть Gemini (бесплатный API);
 * :mod:`actions`   — системные операции;
@@ -26,12 +26,13 @@ from datetime import datetime, timedelta
 from functools import wraps
 
 import config
+import power
 from actions import Actions
 from brain import Brain, BrainUnavailable
 from events import emit_dialog, emit_message, emit_state
 from responses import ResponseBank
 from scheduler import Scheduler
-from speech import Listener, SpeechError
+from speech import Listener, SpeechError, engine_label as asr_engine_label
 from telegram_bot import TelegramBridge
 from tts import get_speaker
 from utils import (contains_word, from_en_layout, in_quiet_hours, log,
@@ -1004,6 +1005,11 @@ INTENTS = [
                         "сколько стоит юань", "курс валют на сегодня"],
            "_h_currency", example="курс доллара"),
 ]
+
+#: Команды по имени. Нужен разбору питания: он возвращает действие, а не
+#: объект Intent, и по имени находит команду в реестре.
+_INTENT_BY_NAME = {intent.name: intent for intent in INTENTS}
+
 # Слова, которые не меняют смысла команды: «закрой, пожалуйста, все окна».
 # Нужны сравнению по основам (см. Pyatnitsa._stem_score) — иначе вежливая
 # оговорка мешала бы узнать команду.
@@ -1139,6 +1145,14 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         # до предела рекурсии.
         self._scenario_depth = 0
         self._llm_warned = False
+        #: Последняя причина отказа нейросети — чтобы один и тот же сбой
+        #: не писался в журнал на каждую фразу, но смена причины была видна.
+        self._llm_last_reason = ""
+        #: Потоковый ответ уже озвучен по предложениям (см. handle).
+        self._stream_answer = False
+        self._stream_spoken = False
+        #: Локальная модель (Ollama) — создаётся при первом обращении.
+        self._local_brain_cache = None
         # Подписчики на выключение (API и окно): ядро не знает про сервер,
         # его регистрирует main.py через add_shutdown_hook().
         self._shutdown_hooks = []
@@ -1286,7 +1300,34 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
             score += intent.priority
             if best is None or score > best[0]:
                 best = (score, intent, alias)
+        if best is None:
+            # Реестр знает команды одной формулировкой, а человек говорит
+            # «перезагрузись, я поправил настройки». Точного синонима здесь
+            # нет, но глагол питания однозначен — его разбирает power.py.
+            best = self._power_match(normalized)
         return best
+
+    #: Балл фразы, распознанной разбором питания. Равен совпадению по основе:
+    #: такой фразы достаточно, чтобы считать команду понятой и не бояться
+    #: делить её как часть составной.
+    _POWER_MATCH_SCORE = 5000
+
+    @classmethod
+    def _power_match(cls, normalized: str):
+        """Запасное распознавание питания для фраз с лишними словами."""
+        decision = power.decide(normalized)
+        if decision is None:
+            return None
+        intent = _INTENT_BY_NAME.get(decision.action.value)
+        if intent is None:
+            log(f"Разбор питания: нет команды «{decision.action.value}»", "error")
+            return None
+        return (cls._POWER_MATCH_SCORE, intent, decision.trigger)
+
+    @staticmethod
+    def _power_conflict(text: str) -> str:
+        """Ответ на «и выключи, и перезагрузи». Пустая строка — противоречия нет."""
+        return power.CONFLICT_ANSWER if power.has_conflict(text) else ""
 
     # ==================================================================
     #  Обработка фразы
@@ -1354,6 +1395,13 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         emit_message("user", text)
         emit_state("thinking")
 
+        # «Выключи компьютер и перезагрузи» — противоречие. Проверяем до кода
+        # подтверждения и до деления на части: обе команды разрушительные,
+        # и вторая молча отменила бы первую.
+        conflict = self._power_conflict(text)
+        if conflict:
+            return self._finish(conflict)
+
         parts = self._split_compound(text)
         # Код спрашивается один раз на всю фразу, а не на каждую её часть:
         # «выключи компьютер и почисти корзину» — это одно подтверждение.
@@ -1404,6 +1452,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         (составная команда подтверждается один раз). Обработчики, которые
         зовут этот метод сами (сценарии), оставляют проверку включённой.
         """
+        # Сценарии и подтверждённые фразы приходят сюда мимо process() —
+        # противоречие в питании проверяется и здесь.
+        conflict = self._power_conflict(text)
+        if conflict:
+            return conflict
         intent, alias = self.match_intent(text)
         if intent is not None:
             if guard and self._guard_needed([text]):
@@ -1609,8 +1662,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
 
     def handle(self, raw: str, channel: str = CHANNEL_VOICE) -> str:
         """Обрабатывает фразу и озвучивает ответ."""
+        self._stream_answer = False
+        self._stream_spoken = False
         response = self.process(raw, channel=channel)
-        if response:
+        # Потоковый ответ уже озвучен по предложениям — второй раз не читаем.
+        if response and not self._stream_answer:
             self.speaker.say(response)
         return response
 
@@ -1680,15 +1736,184 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
     # ==================================================================
     #  LLM
     # ==================================================================
-    def _ask_llm(self, text: str) -> str:
-        try:
-            return self.brain.ask(text)
-        except BrainUnavailable as exc:
-            log(str(exc), "warn")
-            return self._llm_offline_answer(text, str(exc))
+    def _local_engine(self):
+        """Модель на этой машине (Ollama), если она настроена.
 
-    def _llm_offline_answer(self, text: str, reason: str) -> str:
+        Создаётся один раз: у неё своё соединение и своя история. Ключ у
+        Ollama не проверяется, поэтому подставляем заглушку.
+        """
+        if (self._local_brain_cache is None
+                and str(getattr(config, "LLM_LOCAL_MODEL", "") or "").strip()):
+            self._local_brain_cache = Brain(
+                model=str(config.LLM_LOCAL_MODEL).strip(),
+                provider="openai",
+                base=str(getattr(config, "LLM_LOCAL_BASE",
+                                 "http://127.0.0.1:11434/v1")),
+                key="ollama",
+                fallbacks=[],
+            )
+        return self._local_brain_cache
+
+    def _warm_local_model(self) -> None:
+        """Грузит локальную модель в память, не задерживая запуск."""
+        engine = self._local_engine()
+        if engine is None or not hasattr(engine, "preload"):
+            return
+        threading.Thread(target=self._warm_loop, args=(engine,),
+                         name="llm-preload", daemon=True).start()
+
+    #: Ollama поднимается из автозагрузки вместе с Пятницей, поэтому первый
+    #: прогрев может прийти раньше сервера. Пробуем ещё несколько раз.
+    _WARM_ATTEMPTS = 8
+    _WARM_DELAY = 15.0
+
+    def _warm_loop(self, engine) -> None:
+        """Повторяет прогрев, пока сервер не ответит.
+
+        Повторяем только пока сервер молчит (его ещё нет). Если он ответил
+        ошибкой — модель не скачана или имя неверное, — это не лечится
+        ожиданием, и цикл заканчивается сразу.
+        """
+        for attempt in range(1, self._WARM_ATTEMPTS + 1):
+            if engine.preload():
+                return
+            if getattr(engine, "preload_reachable", False):
+                return
+            if attempt == self._WARM_ATTEMPTS:
+                log("Локальная модель не поднялась — отвечаю через интернет.", "warn")
+                return
+            time.sleep(self._WARM_DELAY)
+
+    def _llm_engines(self) -> list:
+        """Кого спрашивать и в каком порядке.
+
+        Локальная модель отвечает без интернета и без задержки на сеть,
+        поэтому по умолчанию она первая, а внешняя — запасная. Порядок
+        меняет ``LLM_LOCAL_FIRST``: внешняя умнее, но ждёт сеть.
+        """
+        local = self._local_engine()
+        remote = self.brain
+        if local is None:
+            return [remote]
+        if getattr(config, "LLM_LOCAL_ONLY", False):
+            return [local]
+        if getattr(config, "LLM_LOCAL_FIRST", True):
+            return [local, remote]
+        return [remote, local]
+
+    def _ask_llm(self, text: str) -> str:
+        """Ответ нейросети: сначала локальная модель, затем внешняя.
+
+        Если не ответил никто, причина берётся от последней попытки — это
+        то, что случилось на самом деле («нет связи», «нет денег»), а не
+        догадка про VPN.
+        """
+        self._stream_spoken = False
+        self._speak_thinking()
+        last_error = None
+        for engine in self._llm_engines():
+            try:
+                return self._ask_engine(text, engine)
+            except BrainUnavailable as exc:
+                last_error = exc
+                log(f"Модель «{engine.model}» не ответила: {exc}", "debug")
+        return self._llm_offline_answer(
+            text,
+            last_error or BrainUnavailable("Ни одна модель не ответила.",
+                                           reason="ни одна модель не ответила"),
+        )
+
+    def _ask_engine(self, text: str, engine) -> str:
+        """Один движок: потоком, если он это умеет, иначе целиком."""
+        if (not getattr(config, "LLM_STREAMING", True)
+                or not hasattr(engine, "ask_stream")):
+            return engine.ask(text)
+        return self._ask_llm_streaming(text, engine)
+
+    #: Конец предложения: точка, «!», «?», многоточие. По нему режем поток,
+    #: чтобы озвучка начиналась с первой законченной мысли.
+    _SENTENCE_END = re.compile(r"[.!?…]+[\"'»)]*(?=\s|$)")
+
+    def _speak_thinking(self) -> None:
+        """Отбивка перед ответом нейросети — первое слово уже через 0.3 с.
+
+        Раньше «Секунду, сэр...» звучало только у команд из ``_SLOW_INTENTS``,
+        а свободный вопрос уходил в полную тишину на 2-4 секунды: со стороны
+        это и выглядело как «подтупливает».
+        """
+        if not getattr(config, "THINKING_FILLER", True):
+            return
+        if self.speaker.busy:
+            return
+        self.speaker.say(ResponseBank.get("thinking"))
+
+    @classmethod
+    def _split_ready(cls, buffer: str) -> tuple:
+        """Готовые к озвучке куски и остаток буфера.
+
+        Режем по концам предложений. Затянувшееся предложение отдаём по
+        запятой: ждать точку в длинной тираде — значит снова молчать.
+        """
+        ready: list = []
+        start = 0
+        for match in cls._SENTENCE_END.finditer(buffer):
+            sentence = buffer[start:match.end()].strip()
+            if sentence:
+                ready.append(sentence)
+            start = match.end()
+        rest = buffer[start:]
+        if len(rest) > 140:
+            cut = max(rest.rfind(",", 0, 140), rest.rfind(" —", 0, 140))
+            if cut < 40:
+                cut = rest.rfind(" ", 0, 140)
+            if cut > 40:
+                ready.append(rest[:cut].strip())
+                rest = rest[cut:].lstrip(" ,—")
+        return ready, rest
+
+    def _ask_llm_streaming(self, text: str, engine) -> str:
+        """Озвучивает ответ по предложениям по мере генерации.
+
+        Возвращает полный текст — он нужен интерфейсу и Telegram, — но
+        говорит его уже здесь, поэтому ``handle`` второй раз не читает.
+        Если поток не начался, исключение уходит наверх: следующий движок
+        ещё может ответить.
+        """
+        answer = ""
+        pending = ""
+        try:
+            for piece in engine.ask_stream(text):
+                answer += piece
+                ready, pending = self._split_ready(pending + piece)
+                for sentence in ready:
+                    self.speaker.say(sentence)
+                    self._stream_spoken = True
+        except BrainUnavailable:
+            # Половина ответа уже прозвучала: обрывать её сообщением об ошибке
+            # хуже, чем просто остановиться на сказанном.
+            if self._stream_spoken:
+                log(f"Поток ответа прервался на «{engine.model}».", "warn")
+                return answer
+            raise
+        tail = pending.strip()
+        if tail:
+            self.speaker.say(tail)
+            self._stream_spoken = True
+        if not answer.strip():
+            raise BrainUnavailable("Модель вернула пустой ответ.",
+                                   reason="модель вернула пустой ответ")
+        if self._stream_spoken:
+            self._stream_answer = True
+        return answer
+
+    def _llm_offline_answer(self, text: str, error) -> str:
         """Безопасный ответ при недоступной нейросети.
+
+        Говорим настоящую причину отказа, а не общую догадку. Раньше здесь
+        по двум словам выбиралась готовая фраза — «включите VPN» или
+        «пополните баланс», — и на отказ модели, битый сертификат или
+        мёртвый прокси человек слышал совет, который ничем не помогал.
+        Причина приходит из ``BrainUnavailable.reason`` уже по-русски.
 
         Веб-поиск остаётся отдельной явной командой «найди ...». Автопоиск для
         любой непризнанной голосовой реплики превращал шум в минутное чтение
@@ -1696,22 +1921,19 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         выключен по умолчанию.
         """
         if not getattr(config, "LLM_OFFLINE_WEB_FALLBACK", False):
-            if not self._llm_warned:
+            cause = (getattr(error, "reason", "") or str(error)).strip()
+            # В журнал пишем полный текст ошибки, но не на каждую реплику:
+            # повтор одного и того же сбоя ничего не добавляет, а смена
+            # причины должна быть видна.
+            if cause != getattr(self, "_llm_last_reason", ""):
+                self._llm_last_reason = cause
                 self._llm_warned = True
-                log(reason, "warn")
-            # Пустой запрос и недоступная сеть — разные поломки, и путать их
-            # нельзя: на «не расслышал» человек говорит громче, хотя лечить
-            # надо VPN. Раньше здесь была одна фраза на оба случая.
-            lowered = (reason or "").lower()
-            if "пуст" in lowered:
+                log(str(error), "warn")
+            # Пустой запрос и отказ сервиса — разные поломки: на «не расслышал»
+            # человек говорит громче, хотя дело не в микрофоне.
+            if "пуст" in cause.lower():
                 return "Не расслышал команду, сэр. Повторите или скажите «список команд»."
-            # Шлюз ответил, но по делу: кончились деньги или ключ не тот.
-            # VPN здесь не поможет, поэтому не отправляем человека включать его.
-            if "средств" in lowered or "balance" in lowered:
-                return ResponseBank.get("brain_balance")
-            if "не принял ключ" in lowered or "ключ" in lowered and "неверн" in lowered:
-                return ResponseBank.get("brain_key")
-            return ResponseBank.get("brain_offline")
+            return ResponseBank.error_phrase(cause)
 
         self._fill_silence("search")
         found = self.actions.web_search(text)
@@ -1823,11 +2045,11 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
     def _warm_recognizer(self) -> None:
         """Поднимает распознаватель заранее — до первого обращения к OCR экрана.
 
-        Загрузка модели Vosk занимает около секунды, и без прогрева она
-        пришлась бы на первую команду. Кроме того, ранняя инициализация
-        распознавателя перед импортом ``winrt`` (движок OCR Windows) избавляет
-        от старой проблемы с падением процесса при обратном порядке — теперь
-        распознавание работает на Vosk, но порядок оставляем безопасным.
+        Загрузка модели занимает 1-2 секунды, и без прогрева она пришлась бы
+        на первую команду. Кроме того, ранняя инициализация распознавателя
+        перед импортом ``winrt`` (движок OCR Windows) избавляет от старой
+        проблемы с падением процесса при обратном порядке — движок теперь
+        Sherpa-ONNX, но порядок оставляем безопасным.
 
         В текстовом режиме распознаватель не нужен — там ничего не делаем.
         """
@@ -1866,6 +2088,7 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
     def _reset_dialog(self) -> None:
         self.brain.reset()
         self._llm_warned = False
+        self._llm_last_reason = ""
 
     def reset_dialog(self) -> None:
         """Очищает историю диалога — вызывается из настольного окна."""
@@ -1904,6 +2127,16 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         parts.append("Всё остальное я просто передам нейросети.")
         return " ".join(parts)
 
+    def _asr_label(self) -> str:
+        """Подпись движка распознавания для статуса и баннера.
+
+        Если слушатель уже создан — берём его модель (её мог переопределить
+        флаг командной строки), иначе — активную из настроек.
+        """
+        if self.listener is not None:
+            return self.listener.label()
+        return asr_engine_label()
+
     def status(self) -> str:
         speech_state = "загружена" if (self.listener and self.listener.model_ready) else "не загружена"
         brain_ok, brain_message = self.brain.check()
@@ -1938,7 +2171,7 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
                         if config.DIALOG_MODE else "выключен")
         return (
             f"Режим: {self.mode}. "
-            f"Распознавание: Vosk «{config.VOSK_MODEL_NAME}» ({speech_state}). "
+            f"Распознавание: {self._asr_label()} ({speech_state}). "
             f"Озвучка: {tts_engines}"
             + (f", голос {voice_label}" if voice_label else "") + ". "
             f"Мозг: {'работает' if brain_ok else 'недоступен'} — {brain_message} "
@@ -1965,7 +2198,7 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
     def _print_banner(self) -> None:
         log("=" * 62, "info")
         log(f"  {config.ASSISTANT_NAME.upper()} v{config.APP_VERSION} — голосовой ассистент", "info")
-        log(f"  Режим: {self.mode} | Vosk: {config.VOSK_MODEL_NAME} | "
+        log(f"  Режим: {self.mode} | Слух: {self._asr_label()} | "
             f"Модель: {getattr(self.brain, 'model', config.GEMINI_MODEL)}", "info")
         if self.background:
             log("  Фоновый запуск (ярлык на рабочем столе): без консоли, "
@@ -1976,7 +2209,10 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
     #  ГЛАВНЫЙ ЦИКЛ
     # ==================================================================
     def _voice_available(self) -> bool:
-        return config.FEATURES["sounddevice"] and config.FEATURES["vosk"]
+        # Достаточно любого движка распознавания: sherpa-onnx (основной) или
+        # vosk (резерв). Проверка через конфиг, а не через конкретную
+        # библиотеку, — иначе смена движка ломала бы голосовой режим.
+        return config.FEATURES["sounddevice"] and config.asr_available()
 
     def _ensure_listener(self) -> Listener:
         if self.listener is None:
@@ -2372,11 +2608,15 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         # Голос Piper грузится около двух секунд: поднимаем его в фоне, пока
         # идёт калибровка микрофона, чтобы приветствие не ждало загрузку.
         self.speaker.warmup()
+        # Локальная модель читает веса с диска при первом запросе (4-7 ГБ,
+        # несколько секунд). Греем её в фоне прямо сейчас, иначе первый
+        # вопрос после запуска ждал бы загрузку вместо ответа.
+        self._warm_local_model()
 
-        # Без микрофона или Vosk голосовой режим невозможен — уходим в текст.
+        # Без микрофона или движка распознавания голосовой режим невозможен.
         if self.mode != "text" and not self._voice_available():
-            log("Голосовой ввод недоступен (нет sounddevice или vosk) — "
-                "перехожу в текстовый режим.", "warn")
+            log("Голосовой ввод недоступен (нет sounddevice или движка "
+                "распознавания) — перехожу в текстовый режим.", "warn")
             self.mode = "text"
 
         restored = self.scheduler.restore()

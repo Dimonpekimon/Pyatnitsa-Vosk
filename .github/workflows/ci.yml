@@ -46,6 +46,9 @@ jobs:
       - name: test_utils_regression
         working-directory: app
         run: python -m unittest -v test_utils_regression
+      - name: test_asr
+        working-directory: app
+        run: python -m unittest -v test_asr
       - name: test_scheduler
         working-directory: app
         run: python -m unittest -v test_scheduler

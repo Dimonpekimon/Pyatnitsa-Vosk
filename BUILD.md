@@ -1,6 +1,6 @@
 # Сборка установщика «Пятница 3.7»
 
-Установщик автономный: Python 3.14, pip-пакеты, модель Vosk, голоса Piper,
+Установщик автономный: Python 3.14, pip-пакеты, модель распознавания, голоса Piper,
 рантайм Electron и портативный Node.js лежат внутри `.exe`. Пользователю не
 нужны ни интернет, ни Python, ни Node.js — всё это ставится галочками.
 
@@ -54,7 +54,8 @@ installer\
 │  ├─ get-pip.py              bootstrap.pypa.io                    ~2,4 МБ
 │  ├─ wheels\*.whl            все зависимости + pip/setuptools/wheel ~200 МБ
 │  ├─ models\
-│  │  └─ vosk-model-small-ru-0.22.zip                              ~45 МБ
+│  │  └─ sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\
+│  │     (распакованная папка: encoder/decoder/joiner)             ~28 МБ
 │  ├─ voices\
 │  │  ├─ ru_RU-mari-medium.onnx                                   ~61 МБ
 │  │  ├─ ru_RU-mari-medium.onnx.json
@@ -82,7 +83,7 @@ installer\
 | `vendor\` (122 МБ и больше) | `python prepare_vendor.py` — шаг 3 | `vendor/*`, кроме `vendor\README.txt` |
 | `app\Пятница.exe` (8,2 МБ) | `python app\build_exe.py` — шаг 2, либо GitHub Releases | `*.exe` |
 | `output\*.exe` (готовый установщик) | компиляция Inno — шаг 4 | `output/` |
-| `app\data\` (модели Vosk, голоса, кэш) | скачиваются при первом запуске | `app/data/` |
+| `app\data\` (модели распознавания, голоса, кэш) | скачиваются при первом запуске | `app/data/` |
 | `app\pyatnitsa_settings.json` | создаётся при первом запуске из `pyatnitsa_settings.example.json` | `app/pyatnitsa_settings.json` |
 
 После `git clone` проект **не запускается двойным щелчком** — сначала шаги 2 и 3.
@@ -145,7 +146,8 @@ python prepare_vendor.py --repo ..\pyatnitsa-src
    Пакеты, которые публикуются только исходниками (`pyautogui`, `wikipedia`),
    скрипт собирает локально в `py3-none-any` — иначе на машине пользователя
    pip полез бы их компилировать.
-5. `vendor\models\vosk-model-small-ru-0.22.zip`.
+5. `vendor\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\` — папка модели (архив .tar.bz2 скрипт
+   распаковывает сам: Inno Setup bz2 не умеет, а папку копирует обычным [Files]).
 6. `vendor\voices\` — качает голоса силами самого проекта (`voices.ensure`).
    Список задан в `VOICES` (`mari` — тот, которым Пятница говорит у владельца,
    и `sova200` — голос из шаблона настроек). Каждый голос — отдельная галочка
@@ -218,11 +220,11 @@ python prepare_vendor.py --check
    - [ ] Страница лицензии показывает полный текст, «Далее» недоступна,
          пока не выбрано «Я принимаю условия соглашения».
    - [ ] На странице компонентов семь галочек: «Ядро» и «Python» отмечены и
-         не снимаются, остальные (Vosk, два голоса, окно, Node.js) снимаются.
+         не снимаются, остальные (распознавание, два голоса, окно, Node.js) снимаются.
    - [ ] Страница ключа Gemini: поле пустое, ссылка на AI Studio открывается
          (это единственное место, где нужен браузер; ключ можно пропустить).
    - [ ] Прогресс показывает шаги 1/10 … 10/10 (без Node.js — 1/9 … 9/9,
-         без Vosk — на один меньше) и не висит.
+         без распознавания — на один меньше) и не висит.
    - [ ] Установка доходит до конца без ошибок.
 7. **Проверить результат вручную:**
    ```bat
@@ -231,7 +233,7 @@ python prepare_vendor.py --check
    Должно быть 9–10 шагов, в конце «установка завершена успешно», а в строке
    «компоненты:» — то, что было отмечено.
    ```bat
-   "%LOCALAPPDATA%\Pyatnitsa\runtime\python\python.exe" -c "import vosk, piper, numpy; print('ok')"
+   "%LOCALAPPDATA%\Pyatnitsa\runtime\python\python.exe" -c "import sherpa_onnx, piper, numpy; print('ok')"
    "%LOCALAPPDATA%\Pyatnitsa\tools\node\node.exe" --version
    ```
    Первая команда печатает `ok`, вторая — `v22.x`.
@@ -246,7 +248,7 @@ python prepare_vendor.py --check
 Поставьте поверх, сняв «Окно» и «Node.js»:
 
 ```bat
-Pyatnitsa-3.7-x64-setup.exe /S /COMPONENTS="core,python,vosk,voices\mari"
+Pyatnitsa-3.7-x64-setup.exe /S /COMPONENTS="core,python,asr,voices\mari"
 ```
 
 Ожидаемо: `%LOCALAPPDATA%\Pyatnitsa\desktop\node_modules` и `tools\node`

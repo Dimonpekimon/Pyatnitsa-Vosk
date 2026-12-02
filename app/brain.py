@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import mimetypes
 import re
 import time
@@ -67,8 +68,200 @@ def plain_text(text: str) -> str:
     return re.sub(r"\s{2,}", " ", result).strip()
 
 
+# =====================================================================
+#  Причина ошибки по-русски
+# =====================================================================
+#: Корень сетевой ошибки. ``requests`` снаружи показывает только
+#: ``ConnectionError``, а объяснение прячет в цепочке ``__cause__``:
+#: DNS, TLS, «connection refused», сброс соединения. Без разбора цепочки
+#: ассистент говорил «нет связи» и отправлял человека проверять VPN даже
+#: когда виноват битый сертификат или мёртвый прокси.
+_NET_HINTS = (
+    (("getaddrinfo failed", "name or service not known", "nodename nor servname",
+      "temporary failure in name resolution", "no address associated",
+      "11001", "сервер не найден"),
+     "не удаётся определить адрес сервера (DNS)"),
+    (("certificate verify failed", "certificate_verify", "ssl: certificate"),
+     "сертификат сервера не проходит проверку"),
+    (("ssleoferror", "eof occurred in violation", "wrong version number",
+      "ssl handshake", "handshake failure", "tlsv1 alert"),
+     "сервер обрывает защищённое соединение (TLS)"),
+    (("connection refused", "10061", "actively refused"),
+     "сервер отклонил соединение"),
+    (("connection reset", "10054", "connection aborted", "remotedisconnected",
+      "remote end closed", "broken pipe", "forcibly closed"),
+     "соединение сброшено"),
+    (("network is unreachable", "no route to host", "10051", "10065"),
+     "сеть недоступна, нет маршрута до сервера"),
+    (("timed out", "timeout", "read timeout"),
+     "сервер не ответил вовремя"),
+    (("proxy", "tunnel connection failed", "407"),
+     "не отвечает прокси-сервер"),
+)
+
+#: Формулировки шлюзов -> причина по-русски. Порядок важен: «invalid api key»
+#: должен проверяться раньше, чем «model», иначе ключ примут за модель.
+_HTTP_HINTS = (
+    (("location is not supported", "failed_precondition", "unsupported country",
+      "not available in your", "region", "territory"),
+     "сервис блокирует этот регион"),
+    (("invalid api key", "incorrect api key", "api key not valid", "invalid api-key",
+      "api_key_invalid", "unauthorized", "unauthenticated", "authentication",
+      "authorization", "invalid token", "token expired", "no such key",
+      "неверн", "недействительн"),
+     "ключ не принят"),
+    (("insufficient balance", "not enough balance", "no balance", "balance is",
+      "payment required", "billing", "недостаточно средств", "баланс"),
+     "на счету сервиса нет денег"),
+    (("context length", "maximum context", "too many tokens", "token limit",
+      "context_length_exceeded", "too long"),
+     "запрос слишком длинный для этой модели"),
+    (("quota", "rate limit", "too many requests", "requests per", "limit exceeded",
+      "resource_exhausted", "лимит"),
+     "исчерпан лимит запросов"),
+    (("model not found", "model_not_found", "does not exist", "no such model",
+      "invalid model", "unknown model", "decommissioned", "not supported model"),
+     "такой модели у сервиса нет"),
+    (("content filter", "safety", "moderation", "prohibited", "blocklist"),
+     "запрос отклонён фильтром безопасности"),
+    (("overloaded", "temporarily unavailable", "internal server error",
+      "service unavailable", "server error", "try again"),
+     "сервер сервиса перегружен или недоступен"),
+    (("unsupported", "not supported", "does not support"),
+     "модель не поддерживает такой запрос"),
+    (("invalid request", "bad request", "invalid argument", "malformed",
+      "invalid value"),
+     "сервис считает запрос некорректным"),
+)
+
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+
+
+def _root_chain(exc: BaseException) -> list:
+    """Цепочка исключений от внешнего к самому глубокому, без повторов."""
+    chain: list = []
+    seen: set = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def describe_network_error(exc: BaseException) -> str:
+    """Корневая причина сетевой ошибки по-русски.
+
+    Разбирает цепочку ``requests``/``urllib3``/``socket`` и возвращает
+    короткое объяснение: DNS, TLS, отказ в соединении, сброс, таймаут.
+    Если ничего не узнали — название самого глубокого исключения.
+    """
+    chain = _root_chain(exc)
+    text = " | ".join(f"{type(item).__name__}: {item}" for item in chain).lower()
+    for needles, cause in _NET_HINTS:
+        if any(needle in text for needle in needles):
+            return cause
+    root = chain[-1] if chain else exc
+    short = str(root).strip().replace("\n", " ")[:90]
+    if short and _CYRILLIC.search(short):
+        return short
+    return type(root).__name__
+
+
+def ru_reason(detail: str) -> str:
+    """Причина отказа по тексту ответа сервиса. Пусто — не распознали."""
+    lowered = (detail or "").lower()
+    if not lowered:
+        return ""
+    # «model <имя> not found» — слова не стоят рядом, поэтому проверяем пару
+    # «модель + отказ» отдельно: иначе такой отказ маскировался под общий код.
+    if "model" in lowered and any(
+            word in lowered for word in
+            ("not found", "does not exist", "no such", "unknown", "invalid",
+             "not available", "not supported")):
+        return "такой модели у сервиса нет"
+    for needles, cause in _HTTP_HINTS:
+        if any(needle in lowered for needle in needles):
+            return cause
+    return ""
+
+
+def error_reason(status: int | None, detail: str = "") -> str:
+    """Причина отказа для голоса: смысл ответа, иначе код, иначе «неизвестно».
+
+    Английский текст сервиса вслух не читаем: синтезатор произносит его
+    невнятно. Поэтому незнакомую формулировку заменяем кодом, а исходный
+    текст остаётся в ``detail`` для журнала.
+    """
+    cause = ru_reason(detail)
+    if cause:
+        return cause
+    raw = (detail or "").strip().replace("\n", " ")[:160]
+    if raw and _CYRILLIC.search(raw):
+        return raw.rstrip(".")
+    if status:
+        return f"сервис ответил ошибкой {status}"
+    return "сервис не объяснил причину"
+
+
+def _host_label(base: str) -> str:
+    """«https://api.mistral.ai/v1» -> «api.mistral.ai»: адрес, который можно
+    произнести вслух. Схему и путь синтезатор читает невнятно."""
+    text = (base or "").strip()
+    text = re.sub(r"^[a-z]+://", "", text, flags=re.IGNORECASE)
+    host = text.split("/")[0]
+    return host or (base or "сервис")
+
+
+def _is_local_base(base: str) -> bool:
+    """Модель на этой машине: 127.0.0.1, localhost, ::1.
+
+    Для такого адреса системный прокси не нужен и только вредит: запрос
+    к петлевому порту через прокси либо отклоняется, либо идёт лишним кругом.
+    """
+    host = _host_label(base).lower()
+    return (host.startswith("127.") or host.startswith("localhost")
+            or host.startswith("[::1]") or host.startswith("::1"))
+
+
+def _models_exhausted_reason(last_error: str) -> str:
+    """Почему не ответила ни одна модель — коротко, без названий моделей.
+
+    Сообщения ``_TryNextModel`` содержат имя модели и английский текст
+    сервиса. Произносить это вслух бессмысленно, поэтому сводим к причине.
+    """
+    lowered = (last_error or "").lower()
+    if "лимит" in lowered:
+        return "исчерпан лимит запросов по всем моделям, нужно подождать"
+    if "не ответила за" in lowered:
+        return "модель не ответила вовремя"
+    if "не найдена" in lowered:
+        return "такой модели у сервиса нет"
+    if "недоступна" in lowered:
+        return "ни одна из настроенных моделей недоступна этому ключу"
+    if "временно недоступен" in lowered:
+        return "сервер сервиса временно недоступен"
+    if last_error:
+        return ru_reason(last_error) or last_error.rstrip(".")
+    return "ни одна модель не ответила"
+
+
 class BrainUnavailable(RuntimeError):
-    """Gemini недоступна: нет ключа, нет сети или исчерпан лимит."""
+    """LLM недоступна: нет ключа, сети или лимита.
+
+    Кроме текста для журнала исключение несёт ``reason`` — короткую причину
+    по-русски, которую можно произнести вслух, и ``detail`` — то, что
+    буквально ответил сервис. Раньше наружу уходила общая фраза «проверьте
+    интернет и прокси», и на любую поломку — DNS, TLS, неверную модель —
+    ассистент советовал включить VPN.
+    """
+
+    def __init__(self, message: str, *, reason: str = "", detail: str = "",
+                 status: int | None = None):
+        super().__init__(message)
+        self.reason = (reason or message or "").strip()
+        self.detail = (detail or "").strip()
+        self.status = status
 
 
 class _TryNextModel(RuntimeError):
@@ -76,15 +269,28 @@ class _TryNextModel(RuntimeError):
 
 
 class Brain:
-    def __init__(self, model: str | None = None):
-        self.provider = _provider()
+    def __init__(self, model: str | None = None, *, provider: str | None = None,
+                 base: str | None = None, key: str | None = None,
+                 fallbacks: list | None = None):
+        """Мозг на одном сервисе.
+
+        Параметры нужны для второй, локальной модели: у неё свой адрес
+        (``127.0.0.1:11434``), своя модель и ключ-заглушка. Без них всё
+        берётся из настроек, как раньше.
+        """
+        self.provider = (provider or _provider()).strip().lower()
         self.model = model or _default_model(self.provider)
-        self.api_base = _resolve_base(self.provider)
+        self.api_base = (base.rstrip("/") if base else _resolve_base(self.provider))
+        #: Пусто — брать из настроек; строка — свой ключ (у Ollama он любой).
+        self._key = key
+        #: Список запасных моделей. Пустой список — «запасных нет», это
+        #: важно для локальной модели: имена от Mistral ей не подходят.
+        self.fallbacks = fallbacks
         self.history: deque = deque(maxlen=config.LLM_HISTORY_SIZE)
         self._session = requests.Session()
-        # Gemini — внешний сервис, поэтому системный прокси здесь как раз нужен
-        # (в отличие от прежней локальной Ollama, где он всё ломал).
-        self._session.trust_env = True
+        # Локальной модели прокси только мешает: 127.0.0.1 через прокси —
+        # это либо отказ, либо лишний круг. Внешнему сервису прокси нужен.
+        self._session.trust_env = not _is_local_base(self.api_base)
         self._session.headers.update({"User-Agent": _BROWSER_UA})
         # Запасной сеанс без прокси. Создаётся только если прокси не ответил.
         self._direct: requests.Session | None = None
@@ -92,6 +298,8 @@ class Brain:
         self._models: list = []
         self._probe_after = 0.0
         self._last_error = ""
+        # Заполняется preload(): отвечает ли сервер вообще (см. _warm_loop).
+        self.preload_reachable = False
         # Некоторые модели (например, flash-lite) не принимают thinkingConfig.
         # После первого отказа запоминаем это и больше не мешаем запрос.
         self._thinking_supported = True
@@ -125,6 +333,8 @@ class Brain:
     # ------------------------------------------------------------------
     @property
     def api_key(self) -> str:
+        if self._key is not None:
+            return self._key
         if self.provider == "openai":
             key = str(getattr(config, "LLM_API_KEY", "") or "").strip()
             if key:
@@ -139,7 +349,8 @@ class Brain:
         if not key:
             raise BrainUnavailable(
                 "Ключ LLM не задан. Впишите GEMINI_API_KEY (или LLM_API_KEY) "
-                "в pyatnitsa_settings.json либо задайте переменную окружения."
+                "в pyatnitsa_settings.json либо задайте переменную окружения.",
+                reason="ключ нейросети не задан в настройках",
             )
         return key
 
@@ -168,8 +379,9 @@ class Brain:
         except Exception as exc:  # noqa: BLE001
             self._available = False
             self._models = []
+            cause = describe_network_error(exc)
             self._last_error = (
-                f"Нет связи с Gemini ({exc.__class__.__name__}). "
+                f"Нет связи с Gemini: {cause}. "
                 "Проверьте интернет и прокси."
             )
             self._schedule_recheck()
@@ -227,8 +439,9 @@ class Brain:
         except Exception as exc:  # noqa: BLE001
             self._available = False
             self._models = []
+            cause = describe_network_error(exc)
             self._last_error = (
-                f"Нет связи с {self.api_base} ({exc.__class__.__name__}). "
+                f"Нет связи с {self.api_base}: {cause}. "
                 "Проверьте адрес шлюза, интернет и прокси."
             )
             self._schedule_recheck()
@@ -306,6 +519,51 @@ class Brain:
             return True, f"Шлюз {self.api_base} готов, модель «{self.model}»."
         return True, f"Gemini готова, модель «{self.model}»."
 
+    def preload(self, timeout: float | None = None) -> bool:
+        """Загружает модель в память, не тратя квоту на настоящий ответ.
+
+        ``warmup`` только спрашивает список моделей. Локальному серверу
+        (Ollama) этого мало: веса читаются с диска при первом запросе —
+        это 4-7 ГБ и несколько секунд, и всё это ждал бы первый вопрос.
+        Здесь уходит запрос на один токен: сервер поднимает модель и
+        держит её горячей (``OLLAMA_KEEP_ALIVE``).
+        """
+        if self.provider != "openai":
+            return False
+        # Сервер вообще отвечает? Если нет — имеет смысл повторить позже:
+        # Ollama может стартовать из автозагрузки одновременно с Пятницей.
+        self.preload_reachable = False
+        url = f"{self.api_base}/chat/completions"
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+            "temperature": 0,
+            "stream": False,
+        }
+        started = time.monotonic()
+        try:
+            response = self._send(
+                "POST", url,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json=payload,
+                timeout=float(timeout if timeout is not None
+                              else max(60.0, float(config.GEMINI_TIMEOUT))),
+            )
+        except requests.exceptions.RequestException as exc:
+            log(f"Модель «{self.model}» не прогрелась: "
+                f"{describe_network_error(exc)}", "warn")
+            return False
+        took = time.monotonic() - started
+        self.preload_reachable = True
+        if response.status_code >= 400:
+            log(f"Модель «{self.model}» не прогрелась: "
+                f"{response.status_code} {_error_text(response)}", "warn")
+            return False
+        log(f"Модель «{self.model}» загружена за {took:.1f} с — "
+            "дальше отвечает без задержки.", "info")
+        return True
+
     def warmup(self) -> bool:
         """Проверяет ключ и модель. Генерацию не запускает — не тратит квоту."""
         ok, message = self.check()
@@ -374,8 +632,11 @@ class Brain:
                 f"Модель «{model}» не ответила за {config.GEMINI_TIMEOUT} с."
             ) from exc
         except requests.exceptions.RequestException as exc:
+            cause = describe_network_error(exc)
             raise BrainUnavailable(
-                f"Нет связи с Gemini ({exc.__class__.__name__}). Проверьте интернет."
+                f"Нет связи с Gemini: {cause}. Проверьте интернет.",
+                reason=f"соединение с Gemini не устанавливается: {cause}",
+                detail=str(exc),
             ) from exc
 
         if response.status_code == 429:
@@ -387,12 +648,18 @@ class Brain:
                     timeout=float(config.GEMINI_TIMEOUT),
                 )
             except requests.exceptions.RequestException as exc:
+                cause = describe_network_error(exc)
                 raise BrainUnavailable(
-                    f"Нет связи с Gemini ({exc.__class__.__name__})."
+                    f"Нет связи с Gemini: {cause}.",
+                    reason=f"соединение с Gemini не устанавливается: {cause}",
+                    detail=str(exc),
                 ) from exc
             if response.status_code == 429:
                 raise BrainUnavailable(
-                    "Бесплатный лимит Gemini исчерпан. Подождите минуту и повторите."
+                    "Бесплатный лимит Gemini исчерпан. Подождите минуту и повторите.",
+                    reason="исчерпан лимит запросов, нужно подождать минуту",
+                    detail=_error_text(response),
+                    status=429,
                 )
 
         if response.status_code == 404:
@@ -413,19 +680,35 @@ class Brain:
                 retry_payload["generationConfig"] = generation
                 return self._post(model, retry_payload)
             if _is_region_block(detail):
-                raise BrainUnavailable(REGION_BLOCK_HINT)
+                raise BrainUnavailable(
+                    REGION_BLOCK_HINT,
+                    reason="сервис блокирует этот регион",
+                    detail=detail,
+                    status=response.status_code,
+                )
             if response.status_code in (401, 403) or "api key" in detail.lower():
                 raise BrainUnavailable(
-                    "Ключ Gemini неверный или отозван. Обновите GEMINI_API_KEY."
+                    "Ключ Gemini неверный или отозван. Обновите GEMINI_API_KEY.",
+                    reason="ключ не принят: сервис его не узнал",
+                    detail=detail,
+                    status=response.status_code,
                 )
-            raise BrainUnavailable(f"Gemini отклонила запрос: {detail}")
+            raise BrainUnavailable(
+                f"Gemini отклонила запрос: {detail}",
+                reason=error_reason(response.status_code, detail),
+                detail=detail,
+                status=response.status_code,
+            )
         if response.status_code >= 500:
             raise _TryNextModel(f"Сервис Gemini временно недоступен ({response.status_code}).")
 
         try:
             return response.json()
         except ValueError as exc:
-            raise BrainUnavailable("Gemini вернула некорректный ответ.") from exc
+            raise BrainUnavailable(
+                "Gemini вернула некорректный ответ.",
+                reason="сервис вернул ответ не в том формате",
+            ) from exc
 
     # ------------------------------------------------------------------
     #  OpenAI-совместимый шлюз
@@ -478,9 +761,12 @@ class Brain:
                 f"Модель «{model}» не ответила за {config.GEMINI_TIMEOUT} с."
             ) from exc
         except requests.exceptions.RequestException as exc:
+            cause = describe_network_error(exc)
             raise BrainUnavailable(
-                f"Нет связи с {self.api_base} ({exc.__class__.__name__}). "
-                "Проверьте интернет, адрес шлюза и прокси."
+                f"Нет связи с {self.api_base}: {cause}. "
+                "Проверьте интернет, адрес шлюза и прокси.",
+                reason=f"соединение с {_host_label(self.api_base)} не устанавливается: {cause}",
+                detail=str(exc),
             ) from exc
 
         if response.status_code == 429:
@@ -488,8 +774,11 @@ class Brain:
             try:
                 response = send()
             except requests.exceptions.RequestException as exc:
+                cause = describe_network_error(exc)
                 raise BrainUnavailable(
-                    f"Нет связи с {self.api_base} ({exc.__class__.__name__})."
+                    f"Нет связи с {self.api_base}: {cause}.",
+                    reason=f"соединение с {_host_label(self.api_base)} не устанавливается: {cause}",
+                    detail=str(exc),
                 ) from exc
             if response.status_code == 429:
                 # Лимит считается отдельно для каждой модели, поэтому занятая
@@ -499,18 +788,34 @@ class Brain:
                 raise _TryNextModel(f"Лимит модели «{model}» исчерпан.")
 
         if response.status_code in (401, 403):
+            detail = _error_text(response)
+            # 401 — это всегда «ключ не принят». 403 бывает и про регион,
+            # и про запрет модели, поэтому там сначала смотрим текст.
+            if response.status_code == 401:
+                cause = "ключ не принят"
+            else:
+                cause = ru_reason(detail) or "ключ не принят"
+                if cause == "сервис считает запрос некорректным":
+                    cause = "ключ не принят"
             raise BrainUnavailable(
-                f"Шлюз не принял ключ ({_error_text(response)}). "
-                "Проверьте LLM_API_KEY."
+                f"Шлюз не принял ключ ({detail}). Проверьте LLM_API_KEY.",
+                reason=cause,
+                detail=detail,
+                status=response.status_code,
             )
         if response.status_code == 404:
-            raise _TryNextModel(f"Модель «{model}» недоступна на этом шлюзе.")
+            raise _TryNextModel(f"Модель «{model}» не найдена на этом шлюзе.")
         if response.status_code == 400:
             detail = _error_text(response)
             # 400 «модель не найдена» — повод взять запасную, а не сдаваться.
             if "model" in detail.lower() and model.lower() in detail.lower():
                 raise _TryNextModel(f"Модель «{model}» не найдена: {detail}")
-            raise BrainUnavailable(f"Шлюз отклонил запрос: {detail}")
+            raise BrainUnavailable(
+                f"Шлюз отклонил запрос: {detail}",
+                reason=error_reason(response.status_code, detail),
+                detail=detail,
+                status=response.status_code,
+            )
         if response.status_code >= 500:
             raise _TryNextModel(
                 f"Шлюз временно недоступен ({response.status_code})."
@@ -520,16 +825,25 @@ class Brain:
             lowered = detail.lower()
             if response.status_code == 402 or "balance" in lowered or "средств" in lowered:
                 raise BrainUnavailable(
-                    f"На счету шлюза нет средств: {detail}"
+                    f"На счету шлюза нет средств: {detail}",
+                    reason="на счету сервиса нет денег",
+                    detail=detail,
+                    status=response.status_code,
                 )
             raise BrainUnavailable(
-                f"Шлюз отклонил запрос ({response.status_code}): {detail}"
+                f"Шлюз отклонил запрос ({response.status_code}): {detail}",
+                reason=error_reason(response.status_code, detail),
+                detail=detail,
+                status=response.status_code,
             )
 
         try:
             return response.json()
         except ValueError as exc:
-            raise BrainUnavailable("Шлюз вернул некорректный ответ.") from exc
+            raise BrainUnavailable(
+                "Шлюз вернул некорректный ответ.",
+                reason="сервис вернул ответ не в том формате",
+            ) from exc
 
     def ask(self, prompt: str, *, remember: bool = True,
             image_b64: str | None = None, image_mime: str = "image/png",
@@ -541,11 +855,14 @@ class Brain:
         """
         self._require_key()
         if not prompt and not image_b64:
-            raise BrainUnavailable("Пустой запрос: нечего отправлять в LLM.")
+            raise BrainUnavailable("Пустой запрос: нечего отправлять в LLM.",
+                                   reason="пустой запрос")
 
         target = model or self.model
         candidates = [target]
-        fallbacks = config.GEMINI_FALLBACK_MODELS or []
+        fallbacks = self.fallbacks
+        if fallbacks is None:
+            fallbacks = config.GEMINI_FALLBACK_MODELS or []
         if isinstance(fallbacks, str):
             # В настройках легко случайно указать строку вместо списка —
             # иначе цикл пошёл бы по буквам и пробовал модели «g», «e», «m»...
@@ -575,7 +892,8 @@ class Brain:
 
         if data is None:
             raise BrainUnavailable(
-                last_error or "Ни одна модель не ответила. Попробуйте позже."
+                last_error or "Ни одна модель не ответила. Попробуйте позже.",
+                reason=_models_exhausted_reason(last_error),
             )
 
         if self.provider == "openai":
@@ -596,6 +914,136 @@ class Brain:
         return answer
 
     # ------------------------------------------------------------------
+    #  Потоковый ответ
+    # ------------------------------------------------------------------
+    def ask_stream(self, prompt: str, *, model: str | None = None,
+                   temperature: float | None = None):
+        """Отдаёт ответ кусками по мере генерации.
+
+        Голосовому ассистенту важен не общий срок ответа, а когда звучит
+        первое слово. Обычный :meth:`ask` возвращает текст целиком: три
+        предложения — это 2-4 секунды полной тишины, и ассистент кажется
+        тупым. Здесь шлюз присылает ``data: {...}`` построчно, и первое
+        предложение можно озвучить через 0.5-1 с, пока модель дописывает.
+
+        Родной протокол Gemini потока не поддерживает — там отдаём ответ
+        целиком одним куском, чтобы не дублировать разбор их формата.
+
+        Raises:
+            BrainUnavailable: нет ключа, сети, квоты или модель недоступна.
+        """
+        self._require_key()
+        if not prompt:
+            raise BrainUnavailable("Пустой запрос: нечего отправлять в LLM.",
+                                   reason="пустой запрос")
+        if self.provider != "openai":
+            yield self.ask(prompt, model=model, temperature=temperature)
+            return
+
+        candidates = [model or self.model]
+        fallbacks = self.fallbacks
+        if fallbacks is None:
+            fallbacks = config.GEMINI_FALLBACK_MODELS or []
+        if isinstance(fallbacks, str):
+            fallbacks = [fallbacks]
+        for fallback in fallbacks:
+            if fallback and fallback not in candidates:
+                candidates.append(fallback)
+
+        key = self._require_key()
+        url = f"{self.api_base}/chat/completions"
+        headers = {"Authorization": f"Bearer {key}"}
+        messages = self._messages_openai(prompt, None, "image/png")
+        last_error = ""
+
+        for candidate in candidates:
+            payload = {
+                "model": candidate,
+                "messages": messages,
+                "max_tokens": int(config.GEMINI_MAX_TOKENS),
+                "temperature": (config.GEMINI_TEMPERATURE if temperature is None
+                                else float(temperature)),
+                "stream": True,
+            }
+            try:
+                response = self._send("POST", url, headers=headers, json=payload,
+                                      timeout=float(config.GEMINI_TIMEOUT),
+                                      stream=True)
+            except requests.exceptions.RequestException as exc:
+                cause = describe_network_error(exc)
+                raise BrainUnavailable(
+                    f"Нет связи с {self.api_base}: {cause}.",
+                    reason=(f"соединение с {_host_label(self.api_base)} "
+                            f"не устанавливается: {cause}"),
+                    detail=str(exc),
+                ) from exc
+
+            if response.status_code != 200:
+                detail = _error_text(response)
+                status = response.status_code
+                response.close()
+                # 404 и «модель не найдена» — повод взять запасную, пока
+                # ничего не озвучено: для слушателя это просто пауза.
+                if status == 404 or (status == 400 and "model" in detail.lower()):
+                    last_error = f"Модель «{candidate}» не найдена: {detail}"
+                    continue
+                if status in (401, 403):
+                    reason = "ключ не принят"
+                elif (status == 402 or "balance" in detail.lower()
+                      or "средств" in detail.lower()):
+                    reason = "на счету сервиса нет денег"
+                else:
+                    reason = error_reason(status, detail)
+                raise BrainUnavailable(
+                    f"Шлюз отклонил запрос ({status}): {detail}",
+                    reason=reason, detail=detail, status=status,
+                )
+
+            got = False
+            try:
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    if line.startswith(b"data:"):
+                        body = line[5:].strip()
+                    else:
+                        continue
+                    if body == b"[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(body)
+                    except ValueError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = (choices[0].get("delta") or {}).get("content") or ""
+                    if piece:
+                        got = True
+                        yield piece
+            except requests.exceptions.RequestException as exc:
+                cause = describe_network_error(exc)
+                raise BrainUnavailable(
+                    f"Поток прервался: {cause}.",
+                    reason=f"соединение прервалось: {cause}",
+                    detail=str(exc),
+                ) from exc
+            finally:
+                response.close()
+
+            if not got:
+                raise BrainUnavailable(
+                    f"Шлюз вернул пустой поток ({candidate}).",
+                    reason="модель вернула пустой ответ",
+                )
+            return
+
+        raise BrainUnavailable(
+            last_error or "Ни одна модель не ответила.",
+            reason=_models_exhausted_reason(last_error),
+        )
+
+    # ------------------------------------------------------------------
     #  Видение
     # ------------------------------------------------------------------
     @property
@@ -611,7 +1059,8 @@ class Brain:
         if not self.vision_enabled:
             raise BrainUnavailable(
                 "Модель для анализа изображений не задана. "
-                "Укажите GEMINI_VISION_MODEL, например «gemini-3.5-flash»."
+                "Укажите GEMINI_VISION_MODEL, например «gemini-3.5-flash».",
+                reason="модель для работы с картинками не настроена",
             )
         image_b64, mime = _prepare_image(Path(image_path))
         # У шлюза отдельной «зрительной» модели обычно нет: берём основную.

@@ -4,13 +4,13 @@
 ;
 ;  Идея: пользователь дважды щёлкает по установщику, принимает лицензию,
 ;  галочками отмечает, что ему нужно, и получает работающего ассистента.
-;  Ни одного сетевого запроса: Python, pip-пакеты, модель Vosk, голоса Piper,
+;  Ни одного сетевого запроса: Python, pip-пакеты, модель распознавания, голоса Piper,
 ;  Electron-окно и Node.js лежат внутри установщика.
 ;
 ;  Компоненты (страница «Выборочная установка»):
 ;    core      — код, лаунчер, ярлыки                 (обязательно)
 ;    python    — встроенный Python 3.14 + библиотеки  (обязательно)
-;    vosk      — модель распознавания речи
+;    asr       — модель распознавания речи (Sherpa-ONNX Zipformer Streaming)
 ;    voices    — голоса Piper, по галочке на голос
 ;    electron  — окно ассистента
 ;    node      — портативный Node.js (пересборка окна)
@@ -25,7 +25,7 @@
 ;    vendor\python-embed.zip       python-3.14-embed-amd64.zip с python.org
 ;    vendor\get-pip.py             bootstrap.pypa.io/get-pip.py
 ;    vendor\wheels\                все .whl (pip download -r requirements.txt)
-;    vendor\models\vosk-model-small-ru-0.22.zip
+;    vendor\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\
 ;    vendor\voices\                ru_RU-<голос>-medium.onnx + .onnx.json (mari, sova200)
 ;    vendor\electron\              package.json + dist\ от npm-пакета electron
 ;    vendor\node\node-win-x64.zip  портативный Node.js (плоский архив)
@@ -70,8 +70,8 @@
 #if !FileExists("vendor\get-pip.py")
   #error "Нет vendor\get-pip.py — скачайте с https://bootstrap.pypa.io/get-pip.py"
 #endif
-#if !FileExists("vendor\models\vosk-model-small-ru-0.22.zip")
-  #error "Нет vendor\models\vosk-model-small-ru-0.22.zip — скачайте модель Vosk."
+#if !FileExists("vendor\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\encoder.int8.onnx")
+  #error "Нет vendor\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16 — запустите python prepare_vendor.py"
 #endif
 #if !FileExists("vendor\voices\ru_RU-" + AppVoice + "-medium.onnx")
   #error "Нет голоса AppVoice в vendor\voices — запустите python prepare_vendor.py"
@@ -177,11 +177,11 @@ Name: "custom"; Description: "Выборочная установка — отм
 ;
 ; ВАЖНО: если снять «Окно», ассистент останется голосовым (окно не запустится,
 ; но команды и озвучка работают). Если снять голоса — Пятница скачает голос
-; при первом запуске (нужен интернет). Если снять Vosk — распознавание не
-; заработает. Всё это пишется в data\install.log.
+; при первом запуске (нужен интернет). Если снять распознавание — голосовой
+; ввод не заработает. Всё это пишется в data\install.log.
 Name: "core"; Description: "Ядро Пятницы: код, лаунчер, ярлыки"; Types: full compact custom; Flags: fixed
 Name: "python"; Description: "Встроенный Python 3.14 и библиотеки проекта (обязательно)"; Types: full compact custom; Flags: fixed
-Name: "vosk"; Description: "Распознавание речи: модель Vosk, русский язык (~45 МБ)"; Types: full compact custom
+Name: "asr"; Description: "Распознавание речи: Sherpa-ONNX Zipformer, русский (~25 МБ)"; Types: full compact custom
 Name: "voices"; Description: "Голоса Piper для озвучки"; Types: full compact custom
 Name: "voices\mari"; Description: "Голос «Мари» — женский, основной (~61 МБ)"; Types: full compact custom
 Name: "voices\sova200"; Description: "Голос «Сова» — женский, запасной (~61 МБ)"; Types: full custom
@@ -228,7 +228,7 @@ Source: "vendor\wheels\*"; DestDir: "{tmp}\wheels"; Flags: ignoreversion recurse
 ; его явно попросят через ExtractTemporaryFile (см. [Code]). Поэтому
 ; ExtractTemporaryFile вызывается ТОЛЬКО для выбранных компонентов.
 Source: "vendor\python-embed.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: python
-Source: "vendor\models\vosk-model-small-ru-0.22.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: vosk
+Source: "vendor\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\*"; DestDir: "{app}\data\models\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: asr
 Source: "vendor\node\node-win-x64.zip"; DestDir: "{tmp}"; Flags: dontcopy; Components: node
 
 [Icons]
@@ -653,7 +653,7 @@ end;
 
 procedure RunInstallSteps;
 var
-  AppDir, PythonExe, WheelsDir, LogPath, ModelDir, ModelZip: String;
+  AppDir, PythonExe, WheelsDir, LogPath, ModelDir: String;
   NodeDir, NodeExe: String;
   Code, Attempt, Voices: Integer;
 begin
@@ -669,7 +669,7 @@ begin
   { Счётчик шагов зависит от галочек: если компонент снят, его шага нет,
     и «шаг 7 из 10» не должно появляться вместо «7 из 9». }
   StepTotal := 8;
-  if IsComponentSelected('vosk') then
+  if IsComponentSelected('asr') then
     Inc(StepTotal);
   if IsComponentSelected('node') then
     Inc(StepTotal);
@@ -679,7 +679,7 @@ begin
   AddLog('папка: ' + AppDir);
   AddLog('ключ Gemini: ' + StrIf(ApiKeyPage.Values[0] <> '', 'введён', 'не введён'));
   AddLog('компоненты: ' +
-         StrIf(IsComponentSelected('vosk'), 'Vosk ', '') +
+         StrIf(IsComponentSelected('asr'), 'ASR ', '') +
          StrIf(IsComponentSelected('voices\mari'), 'mari ', '') +
          StrIf(IsComponentSelected('voices\sova200'), 'sova200 ', '') +
          StrIf(IsComponentSelected('electron'), 'окно ', '') +
@@ -776,7 +776,7 @@ begin
   else
   begin
     Code := RunLogged(PythonExe,
-      '-c "import numpy, requests, sounddevice, vosk, piper, pyttsx3, comtypes, ' +
+      '-c "import numpy, requests, sounddevice, sherpa_onnx, piper, pyttsx3, comtypes, ' +
       'PIL, pyperclip, ddgs, win32com.client; print(''ok'')"',
       AppDir, LogPath);
     if Code = 0 then
@@ -786,26 +786,21 @@ begin
              ') — см. журнал выше');
   end;
 
-  { --- Модель Vosk: только если отмечена галочка ------------------------- }
-  if IsComponentSelected('vosk') then
+  { --- Модель распознавания: только если отмечена галочка ----------------
+    Файлы модели копируются обычным [Files] (папка, не архив): Inno Setup не
+    умеет .tar.bz2, поэтому распаковка осталась на машине сборки. Здесь только
+    проверка, что модель действительно на месте. }
+  if IsComponentSelected('asr') then
   begin
-    Step('Распаковка модели распознавания речи Vosk...', 66);
-    ExtractTemporaryFile('vosk-model-small-ru-0.22.zip');
-    ModelZip := ExpandConstant('{tmp}\vosk-model-small-ru-0.22.zip');
-    if ExtractZip(ModelZip, ModelDir) then
-    begin
-      if FileExists(ModelDir + '\vosk-model-small-ru-0.22\conf\model.conf') then
-        AddLog('модель Vosk на месте: ' + ModelDir + '\vosk-model-small-ru-0.22')
-      else if FileExists(ModelDir + '\conf\model.conf') then
-        AddLog('модель Vosk распакована без вложенной папки — проверьте путь в настройках')
-      else
-        AddLog('ВНИМАНИЕ: после распаковки не найден conf\model.conf');
-    end
+    Step('Проверка модели распознавания речи...', 66);
+    if FileExists(ModelDir + '\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16\encoder.int8.onnx') then
+      AddLog('модель распознавания на месте: ' + ModelDir + '\sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16')
     else
-      AddLog('ОШИБКА: модель Vosk не распакована — распознавание не заработает');
+      AddLog('ВНИМАНИЕ: модель распознавания не найдена в ' + ModelDir +
+             ' — приложение попробует скачать её при первом запуске');
   end
   else
-    AddLog('модель Vosk не выбрана — распознавание речи работать не будет');
+    AddLog('модель распознавания не выбрана — голосовой ввод работать не будет');
 
   { --- Node.js: только если отмечена галочка ---------------------------- }
   if IsComponentSelected('node') then

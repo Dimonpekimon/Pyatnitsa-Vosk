@@ -118,7 +118,7 @@ class OrgHandlers:
                         f"без пояснений и кавычек: {phrase}", remember=False)
                 except BrainUnavailable as exc:
                     log(f"Перевод недоступен: {exc}", "warn")
-                    return "Нейросеть недоступна — перевести не могу, сэр."
+                    return ResponseBank.error_phrase(exc.reason)
         return self.actions.convert_units(raw)
 
     def _h_days_until(self, raw, _alias) -> str:

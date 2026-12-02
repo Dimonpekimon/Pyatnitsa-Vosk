@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 import actions
+import asr
 import brain
 import config
 import events
@@ -70,6 +71,16 @@ def section(title: str) -> None:
 
 def main() -> int:
     print(f"Проверка {config.ASSISTANT_NAME} v{config.APP_VERSION}")
+
+    # Проверки должны быть герметичными: подставной мозг в тестах
+    # (tricks.brain.ask = ...) работает только когда ядро ходит в self.brain.
+    # Локальная Ollama — отдельный движок, и с ней вместо заглушки отвечала бы
+    # настоящая модель. Поэтому на время проверки локальный движок выключаем.
+    config.LLM_LOCAL_MODEL = ""
+    config.LLM_LOCAL_ONLY = False
+    # Заглушки в тестах подменяют brain.ask, поэтому поток (ask_stream) тоже
+    # выключаем — иначе проверка уходит в настоящую сеть.
+    config.LLM_STREAMING = False
 
     # ---------------- Калькулятор ----------------
     section("Калькулятор (главный исправленный баг)")
@@ -1247,29 +1258,48 @@ def main() -> int:
     for phrase, expected in reminder_cases:
         check(f"«{phrase}»", pyatnitsa._extract_reminder_text(phrase), expected)
 
-    # ---------------- Фильтрация распознавания (Vosk) ----------------
-    section("Vosk: артефакты, повторы и распознавание")
+    # ---------------- Фильтрация распознавания (Sherpa-ONNX) ----------------
+    section("Распознавание: артефакты, повторы и движок")
 
-    class _RecognizerStub:
+    class _SessionStub:
+        """Сессия-заглушка: микрофон и модель не нужны, текст задан заранее."""
+
         def __init__(self, text):
             self.text = text
-            self.words = False
 
-        def SetWords(self, value):
-            self.words = bool(value)
+        def accept(self, _pcm):
+            return ""
 
-        def AcceptWaveform(self, _data):
-            return True
+        def finalize(self):
+            return self.text
 
-        def FinalResult(self):
-            return json.dumps({"text": self.text})
+        def reset(self):
+            pass
 
-    listener = Listener()
-    listener._new_recognizer = lambda: _RecognizerStub("какая погода")
+    class _EngineStub(asr.BaseAsrEngine):
+        """Движок-заглушка в общем контракте: проверяем Listener, а не модель."""
+
+        name = "stub"
+        title = "Stub"
+
+        def __init__(self, text):
+            super().__init__(_stub_spec(), 16000)
+            self.text = text
+
+        def _load(self):
+            pass
+
+        def create_session(self):
+            return _SessionStub(self.text)
+
+    def _stub_spec():
+        return asr.ModelSpec(name="stub", url="", path=config.MODELS_DIR, required_files=())
+
+    listener = Listener(engine=_EngineStub("какая погода"))
     check("достоверная речь проходит",
           listener.transcribe(np.array([1, 2], dtype=np.int16)), "какая погода")
 
-    listener._new_recognizer = lambda: _RecognizerStub("")
+    listener = Listener(engine=_EngineStub(""))
     check("тишина даёт пустую строку",
           listener.transcribe(np.array([0], dtype=np.int16)), "")
 
@@ -1277,7 +1307,8 @@ def main() -> int:
           Listener._clean("продолжение следует"), "")
     check("повтор одного слова отброшен", Listener._clean("ну ну ну ну"), "")
     check("обычная фраза сохраняется", Listener._clean("какая погода"), "какая погода")
-    check("модель Vosk распакована", isinstance(speech.model_ready(), bool), True)
+    check("модель распознавания распакована", isinstance(speech.model_ready(), bool), True)
+    check("движок собирается по конфигу", isinstance(speech.engine_label(), str), True)
     check("пунктуация удаляется только для команд", normalize_command_text("погода в Минске."),
           "погода в минске")
 
@@ -1749,7 +1780,7 @@ def main() -> int:
     check("data-папка создана", config.DATA_DIR.exists(), True)
     check("папка моделей создана", config.MODELS_DIR.exists(), True)
     check("numpy доступен", config.FEATURES["numpy"], True)
-    check("Vosk доступен", config.FEATURES["vosk"], True)
+    check("движок распознавания доступен", config.asr_available(), True)
     check("edge-tts доступен", config.FEATURES["edge_tts"], True)
     check("версия совпадает с __init__.py",
           f'__version__ = "{config.APP_VERSION}"' in

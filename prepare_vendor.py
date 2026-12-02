@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -51,9 +52,15 @@ PY_FULL = "3.14.0"
 PYTHON_EMBED_URL = (f"https://www.python.org/ftp/python/{PY_FULL}/"
                     f"python-{PY_FULL}-embed-amd64.zip")
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
-VOSK_URL = ("https://alphacephei.com/vosk/models/"
-            "vosk-model-small-ru-0.22.zip")
-VOSK_ZIP = "vosk-model-small-ru-0.22.zip"
+#: Модель распознавания речи. Sherpa-ONNX Zipformer Streaming (int8, ~25 МБ):
+#: та же модель, что приложение скачивает само, если её нет (config.SHERPA_*).
+#: Архив .tar.bz2 — распаковывается здесь, в установщик попадает готовая папка:
+#: Inno Setup не умеет bz2, и лишний шаг распаковки на машине пользователя
+#: только добавляет точек отказа.
+SHERPA_MODEL = "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"
+SHERPA_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+              f"{SHERPA_MODEL}.tar.bz2")
+SHERPA_ARCHIVE = f"{SHERPA_MODEL}.tar.bz2"
 
 #: Портативный Node.js: кладём в установщик как отдельный компонент.
 #: Версия зафиксирована, чтобы сборка была воспроизводимой.
@@ -272,8 +279,33 @@ def fetch_wheels(repo: Path) -> bool:
 
 
 def fetch_model() -> bool:
-    head("5/8  Модель Vosk → vendor\\models\\")
-    return download(VOSK_URL, VENDOR / "models" / VOSK_ZIP)
+    """Качает модель распознавания и распаковывает её в vendor\\models.
+
+    В установщик кладём готовую папку, а не архив: так на машине пользователя
+    нет шага распаковки bz2 (его не умеет Inno Setup) и нечему сломаться.
+    """
+    head("5/8  Модель распознавания (Sherpa-ONNX) → vendor\\models\\")
+    models = VENDOR / "models"
+    target = models / SHERPA_MODEL
+    if (target / "encoder.int8.onnx").exists():
+        say(f"  уже есть: {SHERPA_MODEL} ({size_mb(target):.0f} МБ)")
+        return True
+    archive = models / SHERPA_ARCHIVE
+    if not download(SHERPA_URL, archive):
+        return False
+    say("  распаковываю архив...")
+    try:
+        with tarfile.open(archive, "r:bz2") as bundle:
+            bundle.extractall(models, filter="data")
+    except (tarfile.TarError, OSError) as exc:
+        say(f"  [!] не удалось распаковать {SHERPA_ARCHIVE}: {exc}")
+        return False
+    archive.unlink(missing_ok=True)
+    if not (target / "encoder.int8.onnx").exists():
+        say(f"  [!] в архиве нет папки {SHERPA_MODEL} — проверьте вложенность")
+        return False
+    say(f"  модель на месте: {SHERPA_MODEL} ({size_mb(target):.0f} МБ)")
+    return True
 
 
 def fetch_voices(repo: Path) -> bool:
@@ -400,7 +432,7 @@ CHECKS = [
     ("app\\desktop\\dist\\main\\main.js", "собранное окно (JS)"),
     ("vendor\\python-embed.zip", "встроенный Python"),
     ("vendor\\get-pip.py", "установщик pip"),
-    ("vendor\\models\\" + VOSK_ZIP, "модель Vosk"),
+    ("vendor\\models\\" + SHERPA_MODEL + "\\encoder.int8.onnx", "модель распознавания"),
     ("vendor\\electron\\dist\\electron.exe", "рантайм Electron"),
     ("vendor\\node\\" + NODE_ZIP, "Node.js (портативный)"),
 ]

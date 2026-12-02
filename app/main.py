@@ -63,8 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-tts", action="store_true", help="отключить озвучку")
     parser.add_argument("--no-wake", action="store_true",
                         help="не требовать слово «Пятница» перед командой")
-    parser.add_argument("--vosk-model",
-                        help="папка или имя модели Vosk (по умолчанию из настроек)")
+    parser.add_argument("--asr-engine", choices=["sherpa", "vosk"],
+                        help="движок распознавания речи (по умолчанию из настроек)")
+    parser.add_argument("--asr-model",
+                        help="папка или имя модели распознавания (по умолчанию из настроек)")
+    # Старое имя флага оставлено: на него ссылаются ярлыки и скрипты.
+    parser.add_argument("--vosk-model", dest="asr_model", help=argparse.SUPPRESS)
     parser.add_argument("--voice-name", help="голос edge-tts, например ru-RU-SvetlanaNeural")
     parser.add_argument("--telegram", action="store_true",
                         help="включить Telegram-бота (нужен TELEGRAM_TOKEN)")
@@ -110,13 +114,17 @@ def run_check() -> int:
 
     print("Конфигурация:")
     print(f"  Режим ввода:        {config.DEFAULT_INPUT_MODE}")
-    print(f"  Распознавание:      Vosk «{config.VOSK_MODEL_NAME}»")
     try:
-        from speech import model_path as vosk_model_path
-        vosk_ready = vosk_model_path().exists()
-    except Exception:  # noqa: BLE001
-        vosk_ready = config.VOSK_MODEL_PATH.exists()
-    print(f"  Модель на диске:    {'да' if vosk_ready else 'нет, скачается при запуске'}")
+        import asr
+        engines = ", ".join(f"{name}{'' if ok else ' (нет библиотеки)'}"
+                            for name, _title, ok in asr.describe_engines())
+        print(f"  Движок:             {config.ASR_ENGINE} [{engines}]")
+        spec = asr.sherpa_spec() if config.ASR_ENGINE != "vosk" else asr.vosk_spec()
+        print(f"  Модель:             {spec.name}")
+        print(f"  Модель на диске:    {'да' if asr.model_ready(spec) else 'нет, скачается при запуске'}")
+        print(f"  Папка модели:       {spec.path}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  Движок:             не удалось проверить ({exc})")
     try:
         import voices as voice_catalog
         active_voice = voice_catalog.active_name()
@@ -165,8 +173,8 @@ def run_check() -> int:
     print("-" * 64)
 
     problems = []
-    if not config.FEATURES["vosk"]:
-        problems.append("pip install vosk            (распознавание речи)")
+    if not config.asr_available():
+        problems.append("pip install sherpa-onnx   (распознавание речи)")
     if not config.FEATURES["piper"]:
         problems.append("pip install piper-tts        (основная озвучка)")
     if not config.FEATURES["edge_tts"]:
@@ -266,10 +274,41 @@ def _attach_to_running(base_url: str, no_desktop: bool) -> int:
     return 0
 
 
+def apply_asr_args(args) -> None:
+    """Применяет --asr-engine и --asr-model к конфигу.
+
+    Вызывается сразу после разбора аргументов, до ``--check``: иначе
+    диагностика показывала бы движок из настроек, игнорируя флаг, которым
+    пользователь как раз и проверяет переключение.
+    """
+    import config
+
+    if getattr(args, "asr_engine", None):
+        config.ASR_ENGINE = args.asr_engine
+    model = getattr(args, "asr_model", None)
+    if not model:
+        return
+    candidate = Path(model)
+    # Голое имя модели («sherpa-onnx-streaming-...») ищем в data/models:
+    # именно туда распаковываются модели.
+    if not candidate.is_absolute() and candidate.parent == Path("."):
+        candidate = config.MODELS_DIR / candidate
+    # Модель относится к выбранному движку: у каждого свой ключ настроек,
+    # иначе переключение движка молча брало бы чужой путь.
+    if config.ASR_ENGINE == "vosk":
+        config.VOSK_MODEL_PATH = candidate
+        config.VOSK_MODEL_NAME = candidate.name
+    else:
+        config.SHERPA_MODEL_PATH = candidate
+        config.SHERPA_MODEL_NAME = candidate.name
+
+
 def main() -> int:
     args = build_parser().parse_args()
 
     import config
+
+    apply_asr_args(args)
 
     if args.check:
         return run_check()
@@ -293,14 +332,6 @@ def main() -> int:
         config.LOG_TO_FILE = True
     if args.verbose:
         config.VERBOSE = True
-    if args.vosk_model:
-        candidate = Path(args.vosk_model)
-        # Голое имя модели («vosk-model-ru-0.42») ищем в data/models, а не в
-        # корне проекта: именно туда распаковываются модели.
-        if not candidate.is_absolute() and candidate.parent == Path("."):
-            candidate = config.MODELS_DIR / candidate
-        config.VOSK_MODEL_PATH = candidate
-        config.VOSK_MODEL_NAME = candidate.name
     if args.voice_name:
         config.TTS_VOICE = args.voice_name
     if args.telegram:

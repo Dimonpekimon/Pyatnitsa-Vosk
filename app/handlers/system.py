@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 import config
+import power
 from utils import in_quiet_hours, normalize_text
 
 #: Фразы, которыми тихий режим снимают. Всё остальное, что попало в этот
@@ -62,8 +63,18 @@ class SystemHandlers:
     def _h_shutdown(self, _raw, _alias) -> str:
         return self.actions.shutdown()
 
-    def _h_reboot(self, _raw, _alias) -> str:
-        return self.actions.reboot()
+    def _h_reboot(self, raw, _alias) -> str:
+        """Перезагрузка с объяснением: «перезагрузись, я поправил настройки».
+
+        Повод берётся из той же фразы, по которой выбрана команда: если в ней
+        названы настройки, обновление или установка, Пятница говорит, зачем
+        перезагружает компьютер.
+        """
+        decision = power.decide(raw)
+        reason = ""
+        if decision is not None and decision.action is power.PowerAction.REBOOT:
+            reason = decision.reason
+        return self.actions.reboot(reason=reason)
 
     def _h_cancel_shutdown(self, _raw, _alias) -> str:
         return self.actions.cancel_shutdown()

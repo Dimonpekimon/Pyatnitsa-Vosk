@@ -30,6 +30,28 @@ def _ps_escape(text: str) -> str:
     return (text or "").replace("'", "''").replace("\n", " ")[:200]
 
 
+#: Секунд до выключения или перезагрузки. Столько же, сколько было раньше:
+#: человек успевает передумать и сказать «отмена выключения».
+POWER_DELAY_SEC = 15
+
+
+def _schedule_power(flag: str, delay: int) -> bool:
+    """Ставит таймер питания штатной командой Windows. False — не вышло.
+
+    ``/s`` — выключение, ``/r`` — перезагрузка, ``/t`` — задержка. Оба
+    действия различаются одним флагом, поэтому команда живёт в одном месте:
+    копия с другим флагом рано или поздно разошлась бы с оригиналом.
+    """
+    try:
+        subprocess.run(["shutdown", flag, "/t", str(max(0, int(delay)))],
+                       check=False,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _fail("питание", f"Команда shutdown {flag} не выполнилась: {exc}")
+        return False
+
+
 class SystemMixin:
     # ---------------- ГРОМКОСТЬ ----------------
     def _volume_interface(self):
@@ -105,24 +127,27 @@ class SystemMixin:
             _fail("блокировка экрана", f"Не удалось заблокировать экран: {exc}")
             return "Не удалось заблокировать экран."
 
-    def shutdown(self, delay: int = 15) -> str:
-        try:
-            subprocess.run(["shutdown", "/s", "/t", str(delay)], check=False,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            return (f"Выключаю компьютер через {delay} секунд. "
-                    "Скажите «отмена выключения», чтобы остановить.")
-        except Exception as exc:  # noqa: BLE001
-            _fail("выключение", f"Ошибка выключения: {exc}")
+    def shutdown(self, delay: int = POWER_DELAY_SEC) -> str:
+        """Выключает компьютер с задержкой — время передумать."""
+        if not _schedule_power("/s", delay):
             return "Не удалось выключить компьютер."
+        log(f"Выключение запланировано через {delay} с.", "info")
+        return (f"Выключаю компьютер через {delay} секунд. "
+                "Скажите «отмена выключения», чтобы остановить.")
 
-    def reboot(self, delay: int = 15) -> str:
-        try:
-            subprocess.run(["shutdown", "/r", "/t", str(delay)], check=False,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            return f"Перезагрузка через {delay} секунд. Скажите «отмена выключения», чтобы остановить."
-        except Exception as exc:  # noqa: BLE001
-            _fail("перезагрузка", f"Ошибка перезагрузки: {exc}")
+    def reboot(self, delay: int = POWER_DELAY_SEC, reason: str = "") -> str:
+        """Перезагружает компьютер.
+
+        ``reason`` — зачем перезагрузка («чтобы применились изменения»).
+        Он звучит в ответе, чтобы человек слышал: его поняли правильно.
+        """
+        if not _schedule_power("/r", delay):
             return "Не удалось перезагрузить компьютер."
+        log(f"Перезагрузка запланирована через {delay} с. "
+            f"Повод: {reason or 'не назван'}.", "info")
+        tail = f", {reason}" if reason else ""
+        return (f"Перезагрузка через {delay} секунд{tail}. "
+                "Скажите «отмена выключения», чтобы остановить.")
 
     def cancel_shutdown(self) -> str:
         try:

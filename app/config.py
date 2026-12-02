@@ -6,7 +6,7 @@
 Формат — обычный JSON, ключи совпадают с именами констант::
 
     {
-        "VOSK_MODEL_NAME": "vosk-model-small-ru-0.22",
+        "ASR_ENGINE": "sherpa",
         "TTS_VOICE": "ru-RU-SvetlanaNeural",
         "GEMINI_MODEL": "gemini-3.5-flash"
     }
@@ -180,11 +180,46 @@ DIALOG_SHORT_REPLIES = ["да", "нет", "ага", "угу", "конечно", 
                         "хорошо", "ладно", "окей", "ок"]
 
 # =====================================================================
-#  VOSK — РАСПОЗНАВАНИЕ РЕЧИ (локально, офлайн)
+#  РАСПОЗНАВАНИЕ РЕЧИ (локально, офлайн)
 # =====================================================================
-# Небольшая русская модель (~45 МБ) распознаёт за доли секунды на CPU и не
-# требует ни GPU, ни интернета после первого скачивания. Если папки модели
-# нет, speech.py скачает и распакует её автоматически.
+# Движок выбирается именем, а не правкой кода: "sherpa" — Sherpa-ONNX
+# Zipformer Streaming (основной), "vosk" — прежний Vosk (резерв и база для
+# сравнения). Модели обоих движков лежат в data/models и при отсутствии
+# скачиваются автоматически (см. asr/model_store.py).
+ASR_ENGINE = "sherpa"               # sherpa | vosk
+ASR_FALLBACK = True                 # нет нужной библиотеки — взять доступный движок
+ASR_SAMPLE_RATE = SAMPLE_RATE       # все движки работают на 16 кГц моно int16
+
+# --- Sherpa-ONNX: Zipformer Streaming, русский, int8 ---
+# Потоковый трансдьюсер: гипотеза обновляется по ходу речи, поэтому после
+# паузы текст почти готов. int8-квантизация — 25 МБ и RTF ~0.02 на CPU.
+SHERPA_MODEL_NAME = "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"
+SHERPA_MODEL_PATH = MODELS_DIR / SHERPA_MODEL_NAME
+SHERPA_MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+                    "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16.tar.bz2")
+SHERPA_AUTO_DOWNLOAD = True         # скачивать модель при первом запуске
+# Имена файлов внутри папки модели. int8 и fp32 отличаются только ими,
+# поэтому переход на полную точность — правка трёх строк настроек.
+SHERPA_ENCODER = "encoder.int8.onnx"
+SHERPA_DECODER = "decoder.onnx"
+SHERPA_JOINER = "joiner.int8.onnx"
+SHERPA_TOKENS = "tokens.txt"
+SHERPA_NUM_THREADS = 2              # 2 потока: заметно быстрее одного и не отбирает всё у системы
+SHERPA_DECODING_METHOD = "greedy_search"
+SHERPA_MAX_ACTIVE_PATHS = 4
+SHERPA_PROVIDER = "cpu"             # cpu | cuda (cuda требует сборку sherpa-onnx с GPU)
+SHERPA_FEATURE_DIM = 80
+# Детектор конца фразы: движок сам сообщает, что человек замолчал. Без него
+# длинная реплика остаётся одним сегментом и текст приходит только в конце.
+SHERPA_ENDPOINT_DETECTION = True
+SHERPA_RULE1_SILENCE = 2.4          # с — пауза, закрывающая длинную фразу
+SHERPA_RULE2_SILENCE = 1.2          # с — пауза, закрывающая короткую фразу
+SHERPA_RULE3_UTTERANCE = 20.0       # с — принудительный конец очень длинной фразы
+# Хвост тишины перед финализацией: без него трансдьюсер теряет последний слог
+# («в журнал» → «в ж»), когда запись обрывается сразу после речи.
+SHERPA_TAIL_PADDING = 0.4           # с — тишина, досыпаемая в конце фразы
+
+# --- Vosk: прежний движок, оставлен как резерв и база для сравнения ---
 VOSK_MODEL_NAME = "vosk-model-small-ru-0.22"
 VOSK_MODEL_PATH = MODELS_DIR / VOSK_MODEL_NAME
 VOSK_MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
@@ -254,6 +289,21 @@ GEMINI_TEMPERATURE = 0.6
 GEMINI_THINKING_BUDGET = 0
 GEMINI_RECHECK_SEC = 30             # как часто перепроверять ключ при ошибке
 LLM_HISTORY_SIZE = 8                # сколько пар «вопрос-ответ» помнить
+# Потоковый ответ: озвучиваем по предложениям, не дожидаясь всего текста.
+# Первое слово — через 0.5-1 с вместо 2-4 с тишины. Выключить можно, если
+# шлюз не умеет stream или режет фразы некрасиво.
+LLM_STREAMING = True
+
+# ---------------------------------------------------------------------
+#  ЛОКАЛЬНАЯ МОДЕЛЬ (Ollama) — ответы без интернета
+# ---------------------------------------------------------------------
+# Пустая LLM_LOCAL_MODEL — локальная модель выключена. Ollama говорит на
+# том же OpenAI-протоколе, поэтому отдельного кода не нужно: только адрес
+# 127.0.0.1 и имя модели. Ответ приходит с видеокарты, без сети.
+LLM_LOCAL_MODEL = ""                 # например "qwen2.5:7b-instruct-q4_K_M"
+LLM_LOCAL_BASE = "http://127.0.0.1:11434/v1"
+LLM_LOCAL_FIRST = True               # локальная первой, внешняя — запасная
+LLM_LOCAL_ONLY = False               # True — в интернет не ходить вовсе
 
 # ---------------------------------------------------------------------
 #  ВТОРОЙ ПРОВАЙДЕР: любой OpenAI-совместимый шлюз
@@ -274,6 +324,9 @@ LLM_SYSTEM_PROMPT = (
     "Ты работаешь на компьютере пользователя под Windows. "
     "Отвечай КРАТКО — 1-3 предложения, если не попросили подробнее. "
     "Пиши обычным текстом без markdown, списков и эмодзи — ответ будет озвучен вслух. "
+    # Без этого модель иногда отвечала по-английски: синтезатор читал это
+    # невнятно, и казалось, что ассистент сломался.
+    "Отвечай только по-русски, даже если вопрос задан на другом языке. "
     "Обращайся к пользователю «сэр». Не выдумывай факты: если не знаешь — честно скажи. "
     # Действия выполняет ядро по командам, а не модель. Без этой строки модель
     # бодро отвечала «включаю Eye of the Tiger», ничего не включая, — и это
@@ -376,6 +429,13 @@ _TUNABLE = [
     "WAKE_ACK_ENABLED", "WAKE_JOIN_SEC",
     "DIALOG_MODE", "DIALOG_FOLLOW_UP_SEC", "DIALOG_MAX_TURNS", "DIALOG_END_PHRASES",
     "DIALOG_SHORT_REPLIES",
+    "ASR_ENGINE", "ASR_FALLBACK", "ASR_SAMPLE_RATE",
+    "SHERPA_MODEL_NAME", "SHERPA_MODEL_PATH", "SHERPA_MODEL_URL", "SHERPA_AUTO_DOWNLOAD",
+    "SHERPA_ENCODER", "SHERPA_DECODER", "SHERPA_JOINER", "SHERPA_TOKENS",
+    "SHERPA_NUM_THREADS", "SHERPA_DECODING_METHOD", "SHERPA_MAX_ACTIVE_PATHS",
+    "SHERPA_PROVIDER", "SHERPA_FEATURE_DIM", "SHERPA_ENDPOINT_DETECTION",
+    "SHERPA_RULE1_SILENCE", "SHERPA_RULE2_SILENCE", "SHERPA_RULE3_UTTERANCE",
+    "SHERPA_TAIL_PADDING",
     "VOSK_MODEL_NAME", "VOSK_MODEL_PATH", "VOSK_MODEL_URL", "VOSK_AUTO_DOWNLOAD",
     "VOSK_SAMPLE_RATE", "VOSK_WORDS",
     "TTS_ENGINE", "TTS_VOICE", "TTS_RATE", "TTS_VOLUME", "TTS_PITCH", "TTS_USE_CACHE",
@@ -386,7 +446,8 @@ _TUNABLE = [
     "GEMINI_API_KEY", "GEMINI_API_BASE", "GEMINI_MODEL", "GEMINI_FALLBACK_MODELS",
     "GEMINI_VISION_MODEL", "GEMINI_TIMEOUT", "GEMINI_MAX_TOKENS",
     "GEMINI_TEMPERATURE", "GEMINI_THINKING_BUDGET", "GEMINI_RECHECK_SEC",
-    "LLM_HISTORY_SIZE", "LLM_SYSTEM_PROMPT",
+    "LLM_HISTORY_SIZE", "LLM_SYSTEM_PROMPT", "LLM_STREAMING",
+    "LLM_LOCAL_MODEL", "LLM_LOCAL_BASE", "LLM_LOCAL_FIRST", "LLM_LOCAL_ONLY",
     "LLM_PROVIDER", "LLM_API_BASE", "LLM_API_KEY", "LLM_MODEL",
     "WEB_SEARCH_RESULTS", "LLM_OFFLINE_WEB_FALLBACK", "WEATHER_DEFAULT_CITY", "WEATHER_DEADLINE",
     "OCR_LANGUAGE", "SCREENSHOT_DIR", "COMMANDS_FILE", "PROCESS_TITLE",
@@ -398,7 +459,7 @@ _TUNABLE = [
 ]
 
 _STRING_PATHS = {"PIPER_MODEL", "SCREENSHOT_DIR", "NOTES_FILE", "REMINDERS_FILE",
-                 "COMMANDS_FILE", "VOSK_MODEL_PATH", "SCENARIOS_FILE",
+                 "COMMANDS_FILE", "VOSK_MODEL_PATH", "SHERPA_MODEL_PATH", "SCENARIOS_FILE",
                  "UPDATE_CHECK_FILE"}
 
 
@@ -474,6 +535,7 @@ def _has(module_name: str) -> bool:
 FEATURES = {
     "sounddevice": _has("sounddevice"),
     "numpy": _has("numpy"),
+    "sherpa_onnx": _has("sherpa_onnx"),
     "vosk": _has("vosk"),
     "edge_tts": _has("edge_tts"),
     "piper": _has("piper"),
@@ -497,7 +559,8 @@ def feature_report() -> list:
     labels = {
         "sounddevice": "Микрофон (sounddevice)",
         "numpy": "Численные расчёты (numpy)",
-        "vosk": "Распознавание речи (Vosk)",
+        "sherpa_onnx": "Распознавание речи (Sherpa-ONNX Zipformer)",
+        "vosk": "Распознавание речи (Vosk, резерв)",
         "edge_tts": "Нейронный голос (edge-tts)",
         "piper": "Офлайн-голос (piper)",
         "pyttsx3": "Резервный голос (pyttsx3/SAPI)",
@@ -514,3 +577,13 @@ def feature_report() -> list:
         "pytesseract": "OCR экрана (pytesseract)",
     }
     return [(labels.get(k, k), v) for k, v in FEATURES.items()]
+
+
+def asr_available() -> bool:
+    """Есть ли хоть один движок распознавания речи.
+
+    Проверка нужна ядру: без движка голосовой режим невозможен, и вместо
+    тихого «микрофон есть, а слуха нет» ассистент сразу уходит в текстовый
+    ввод. Наличие именно sherpa-onnx не обязательно — Vosk тоже считается.
+    """
+    return FEATURES["sherpa_onnx"] or FEATURES["vosk"]

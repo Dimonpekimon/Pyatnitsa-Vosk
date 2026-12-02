@@ -176,7 +176,7 @@ class Vision:
             try:
                 return self.brain.ask(prompt, remember=False)
             except BrainUnavailable as exc:
-                return f"{exc} Текст с экрана: {text[:400]}"
+                return f"Не удалось разобрать экран: {exc.reason}. Текст с экрана: {text[:400]}"
 
         if config.GEMINI_VISION_MODEL:
             return (f"Скриншот сохранён в {path}. Модель "
