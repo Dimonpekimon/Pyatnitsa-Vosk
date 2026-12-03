@@ -1,5 +1,5 @@
 ﻿; ============================================================================
-;  Пятница 3.7 — установщик «всё внутри» с выбором компонентов (offline)
+;  Пятница 4.0 — установщик «всё внутри» с выбором компонентов (offline)
 ; ============================================================================
 ;
 ;  Идея: пользователь дважды щёлкает по установщику, принимает лицензию,
@@ -152,7 +152,7 @@ SetupLogging=yes
 CloseApplications=yes
 RestartApplications=no
 CloseApplicationsFilter=*.exe,*.dll,*.py
-VersionInfoVersion=3.7.0.0
+VersionInfoVersion=4.0.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} — установщик (всё внутри, offline)
 VersionInfoProductName={#MyAppName}
