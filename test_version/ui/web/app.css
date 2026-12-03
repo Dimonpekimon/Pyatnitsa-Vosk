@@ -1,0 +1,633 @@
+/* =====================================================================
+   Пятница — окно ассистента.
+
+   Стили перенесены с настольного окна рабочей Пятницы 3.7 (её «матери»):
+   те же токены, та же геометрия, те же состояния. Отличия только два, и оба
+   осознанные:
+
+   1. Цвет состояния. В рабочей версии их четыре «по смыслу процесса», здесь —
+      по требованию заказчика: фиолетовый — ждёт оклика, синий — слушает
+      команду, жёлтый — обращается к нейросети, зелёный — говорит.
+   2. Тема ставится классом на .app (state-idle, state-listening, …), а не
+      inline-стилем: страница живёт под CSP без 'unsafe-inline', и цвет
+      состояния должен быть в одном месте — в CSS.
+   ===================================================================== */
+
+:root {
+  --panel: #090d15bd;
+  --panel-dim: #090d1573;
+  --border: #7abeff29;
+  --text: #e9f2ff;
+  --muted: #8ea3bd;
+  --accent: #2ad4ff;
+  --danger: #ff6b8a;
+
+  /* Цвета состояний: единственный источник правды для точки, подписи и
+     столбиков визуализатора (app.js читает эти же переменные). */
+  --state-idle: #8f7bff;      /* ждёт оклика — фиолетовый */
+  --state-listening: #2ad4ff; /* слушает команду — синий */
+  --state-thinking: #ffb545;  /* обращается к нейросети — жёлтый */
+  --state-speaking: #5fe0a8;  /* говорит — зелёный */
+  --state-loading: #8b8f9c;   /* загрузка */
+  --state-off: #8a5f6a;       /* нет связи */
+
+  --state: var(--state-loading);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  background: transparent;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* Запасной вариант: окно открыто в браузере, а не в Electron-оболочке.
+   Там прозрачности нет, и без подложки карточка висела бы на белом. */
+body.web {
+  background: radial-gradient(1200px 600px at 70% 0%, #16233a 0%, #070a11 55%, #04060a 100%);
+}
+
+.app {
+  height: 100%;
+  padding: 6px;
+  display: flex;
+}
+
+/* ------------------------------------------------------------------ карточка */
+.card {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 10px 32px #00000073, inset 0 1px #ffffff0d;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+/* Тонкая светящаяся линия по верхней кромке — «подсветка» карточки. */
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, #0000, var(--state), #0000);
+  opacity: 0.55;
+  transition: background 0.25s;
+}
+
+.app--dim .card {
+  background: var(--panel-dim);
+  border-color: #7abeff1a;
+}
+
+.card__viz {
+  position: relative;
+  flex: 0 0 92px;
+  min-height: 0;
+  pointer-events: none;
+  transition: flex-basis 0.18s;
+}
+
+.visualizer {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* --------------------------------------------------------------- развернуть */
+.expand {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--muted);
+  background: #ffffff0f;
+  border: 1px solid #ffffff14;
+  border-radius: 7px;
+  opacity: 0.28;
+  cursor: pointer;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+
+.app:hover .expand,
+.expand:focus-visible {
+  opacity: 1;
+}
+
+.expand:hover {
+  color: var(--accent);
+  background: #2ad4ff24;
+}
+
+/* ---------------------------------------------------------------- диалог */
+.dialog {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #ffffff0d;
+}
+
+.dialog__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 6px;
+}
+
+/* За заголовок окно таскают в Electron (drag region). */
+.drag {
+  -webkit-app-region: drag;
+}
+
+.dialog__head button {
+  -webkit-app-region: no-drag;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--state);
+  box-shadow: 0 0 7px var(--state);
+  transition: background 0.25s, box-shadow 0.25s;
+}
+
+/* Подпись состояния красится в цвет точки: цвет — это и есть индикатор,
+   поэтому подпись не должна с ним спорить. */
+.dialog__state {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--state);
+  transition: color 0.25s;
+}
+
+.badge {
+  padding: 1px 6px;
+  font-size: 10px;
+  color: var(--muted);
+  background: #ffffff14;
+  border-radius: 999px;
+}
+
+.badge--warn {
+  color: var(--danger);
+  background: #ff6b8a29;
+}
+
+.dialog__tools {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.tool {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+  background: 0 0;
+  border: 1px solid #0000;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.tool:hover {
+  color: var(--text);
+  background: #ffffff14;
+}
+
+.tool--on {
+  color: var(--accent);
+  background: #2ad4ff1a;
+  border-color: #2ad4ff59;
+}
+
+/* --------------------------------------------------------------- подсказка */
+.cue-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 10px 6px;
+}
+
+.cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 6px 8px 6px 10px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #a8bad0;
+  background: #090d158c;
+  border: 1px solid #7abeff24;
+  border-radius: 9px;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+
+/* Пока окно продолжения открыто, подсказка зелёная: оклик не нужен. */
+.cue--open {
+  color: #7ff0bd;
+  background: #0a1e188c;
+  border-color: #5fe0a84d;
+}
+
+.cue__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.cue--open .cue__dot {
+  background: currentColor;
+  box-shadow: 0 0 6px #5fe0a88c;
+}
+
+.cue__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cue__help {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  padding: 0;
+  font-family: inherit;
+  font-size: 10px;
+  color: inherit;
+  background: 0 0;
+  border: 1px solid;
+  border-radius: 50%;
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.cue__help:hover,
+.cue__help--on {
+  opacity: 1;
+  background: #ffffff1a;
+}
+
+.cue__rules {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 42vh;
+  margin: 0;
+  padding: 8px 10px 8px 24px;
+  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  background: #ffffff08;
+  border: 1px solid #ffffff0f;
+  border-radius: 9px;
+  user-select: text;
+  cursor: text;
+}
+
+.cue__rules[hidden] {
+  display: none;
+}
+
+.cue__rules li::marker {
+  color: #2ad4ff8c;
+}
+
+/* --------------------------------------------------------------- сообщения */
+.messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 10px 8px;
+  overflow: hidden auto;
+  user-select: text;
+  cursor: text;
+}
+
+.messages::-webkit-scrollbar {
+  width: 6px;
+}
+
+.messages::-webkit-scrollbar-thumb {
+  background: #7abeff38;
+  border-radius: 3px;
+}
+
+.messages::-webkit-scrollbar-track {
+  background: 0 0;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  background: #ffffff09;
+  border-left: 2px solid #0000;
+  border-radius: 9px;
+  animation: msg-in 0.16s ease-out;
+}
+
+/* У .msg свой display: flex, поэтому атрибут hidden сам по себе не сработает. */
+.msg[hidden] {
+  display: none;
+}
+
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.msg__role {
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.msg__text {
+  font-size: 12.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.msg--user {
+  border-left-color: #2ad4ff8c;
+}
+
+.msg--user .msg__role {
+  color: var(--accent);
+}
+
+.msg--assistant {
+  border-left-color: #8f7bff99;
+}
+
+.msg--assistant .msg__role {
+  color: #a897ff;
+}
+
+.msg--system {
+  border-left-color: #ff6b8a80;
+  font-style: italic;
+}
+
+.msg--system .msg__text {
+  color: #c9b3bb;
+}
+
+/* «Печатает…»: три точки, которые по очереди вспыхивают. Тот же ритм, что у
+   мессенджеров: 1,2 с на цикл, сдвиг 0,2 с — взгляд читает это как набор
+   текста, а не как «зависло». */
+.msg--typing {
+  animation: none;
+  background: #ffffff05;
+}
+
+.typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 14px;
+}
+
+.typing span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.25;
+  animation: typing-dot 1.2s ease-in-out infinite;
+}
+
+.typing span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.typing span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* ------------------------------------------------------------------ ввод */
+.dialog__foot {
+  flex: none;
+  display: flex;
+  gap: 5px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid #ffffff0d;
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: #ffffff0d;
+  border: 1px solid #7abeff24;
+  border-radius: 9px;
+  outline: none;
+  user-select: text;
+  cursor: text;
+}
+
+.input::placeholder {
+  color: #8ea3bdb3;
+}
+
+.input:focus {
+  border-color: #2ad4ff80;
+  box-shadow: 0 0 0 2px #2ad4ff1f;
+}
+
+.btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+  background: #ffffff0d;
+  border: 1px solid #ffffff12;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.btn:hover:not(:disabled) {
+  color: var(--text);
+  background: #ffffff1c;
+}
+
+.btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.btn--primary {
+  color: #041018;
+  background: linear-gradient(#6fe3ff, #21b7e0);
+  border-color: #0000;
+}
+
+.btn--primary:hover:not(:disabled) {
+  color: #041018;
+  background: linear-gradient(#9beeff, #35c9f0);
+}
+
+/* Кнопка «без звука»: выключенная озвучка видна сразу. */
+.btn--off {
+  color: var(--danger);
+  border-color: #ff6b8a4d;
+  background: #ff6b8a1a;
+}
+
+/* ------------------------------------------------------- компактный вид */
+.app--compact .dialog {
+  display: none;
+}
+
+.app--compact .card__viz {
+  flex: 1 1 auto;
+}
+
+/* Пилюля состояния поверх карточки: в компактном виде это единственный
+   текст, поэтому она обязана быть видна и не перехватывать клики. */
+.cue--compact {
+  position: absolute;
+  left: 8px;
+  bottom: 7px;
+  display: none;
+  padding: 4px 9px;
+  font-size: 10.5px;
+  line-height: 1;
+  border-radius: 999px;
+  background: #090d15eb;
+  box-shadow: 0 1px 8px #00000073;
+  pointer-events: none;
+  opacity: 0.92;
+  transition: opacity 0.15s;
+}
+
+.app--compact .cue--compact {
+  display: inline-flex;
+}
+
+.app--dim .cue--compact {
+  opacity: 0.6;
+}
+
+.app:hover .cue--compact {
+  opacity: 0.95;
+}
+
+/* Состояния: цвет точки, подписи и подсветки карточки. */
+.state-idle {
+  --state: var(--state-idle);
+}
+
+.state-listening {
+  --state: var(--state-listening);
+}
+
+.state-thinking {
+  --state: var(--state-thinking);
+}
+
+.state-speaking {
+  --state: var(--state-speaking);
+}
+
+.state-loading {
+  --state: var(--state-loading);
+}
+
+.state-off {
+  --state: var(--state-off);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg {
+    animation: none;
+  }
+
+  .typing span {
+    animation: none;
+    opacity: 0.6;
+  }
+
+  .card,
+  .dot,
+  .dialog__state,
+  .cue {
+    transition: none;
+  }
+}

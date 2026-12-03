@@ -125,6 +125,106 @@ VOICE_CATALOG = {
         "file": "ruslan/medium/ru_RU-ruslan-medium",
         "note": "мужской, выразительная дикция",
     },
+    # --- раунд 2: сообщество, только женские ---------------------------
+    # Замеры (2 декабря 2026): высота тона по приветствию и CER — доля
+    # ошибок распознавания sherpa-onnx на трёх фразах. Чем меньше CER,
+    # тем чище дикция; 1–3% — отлично, выше 8% — ассистенту не годится.
+    "april420": {
+        "title": "Апрель",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.68,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-april420-medium",
+        "note": "269 Гц, CER 2.6%: самый высокий из новых, почти детский "
+                "тембр при чистой дикции",
+    },
+    "april682": {
+        "title": "Апрель 682",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.72,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-april682-medium",
+        "note": "286 Гц, CER 2.6%: тоньше и звонче «Апреля», на длинных "
+                "фразах спешит",
+    },
+    "terra5319": {
+        "title": "Терра 5319",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.84,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-terra-medium_epoch5319",
+        "note": "227 Гц, CER 3.8%: ровный средний женский, ближайший "
+                "аналог «Совы», но собраннее",
+    },
+    "terra5839": {
+        "title": "Терра 5839",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.69,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-terra-medium_epoch5839",
+        "note": "226 Гц, CER 7.1%: та же дикторша, другая эпоха обучения — "
+                "мягче, но разборчивость ниже",
+    },
+    "terra5862": {
+        "title": "Терра 5862",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.95,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-terra5862-medium",
+        "note": "232 Гц, CER 8.3%: сестра предыдущей, плотнее в низах, "
+                "но дикция самая слабая из Терр",
+    },
+    "terra5871": {
+        "title": "Терра 5871",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 0.73,
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-terra5871-medium",
+        "note": "233 Гц, CER 5.8%: самая «взрослая» из Терр",
+    },
+    "fr6800": {
+        "title": "FR 6800",
+        "gender": "female",
+        "quality": "medium",
+        "sample_rate": 22050,
+        "speed": 1.0,
+        "gain": 1.0,
+        # Вариативность выше штатной: на 0.667/0.8 модель звучит ровно и
+        # механически, с 0.9/1.1 фраза «дышит» (разброс тона 1.6 → 2.2 пт).
+        "noise": 0.9,
+        "noise_w": 1.1,
+        "tone": "clear",
+        "dataset": "~20 мин речи",
+        "repo": COMMUNITY_URL,
+        "file": "ru_RU-fr6800-medium",
+        "note": "низкий женский, 196 Гц; с профилем «clear» (тон ×1.04, "
+                "срез низов, присутствие) разборчивость 11.5% → 7.1%, "
+                "разброс тона 1.6 → 2.2 полутона — меньше механичности",
+    },
 }
 
 
@@ -195,6 +295,27 @@ def effective_volume(name: str | None = None) -> float:
     except (TypeError, ValueError):
         base = 1.0
     return min(max(base * gain(name or active_name()), 0.0), 1.0)
+
+
+def noise_scale(name: str | None = None) -> float | None:
+    """Вариативность тембра для голоса (``None`` — как записано в модели).
+
+    Живёт в каталоге, а не в настройках: у «ровных» моделей сообщества
+    штатные 0.667 дают механическое звучание, и лечится это не общим
+    ползунком, а значением конкретного голоса. Явная ``PIPER_NOISE_SCALE``
+    в настройках сильнее каталога — как и у остальных полей.
+    """
+    value = VOICE_CATALOG[normalize_name(name or active_name())].get("noise")
+    return None if value is None else float(value)
+
+
+def noise_width(name: str | None = None) -> float | None:
+    """Вариативность длительности (``noise_w``) для голоса.
+
+    Отвечает за ритм: чем выше, тем меньше фразы похожи на метроном.
+    """
+    value = VOICE_CATALOG[normalize_name(name or active_name())].get("noise_w")
+    return None if value is None else float(value)
 
 
 def is_installed(name: str) -> bool:

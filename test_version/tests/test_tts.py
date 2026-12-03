@@ -141,3 +141,77 @@ def test_stop_stops_sink(bank):
     instance, _synth, sink, _speaker, _folder = bank
     instance.stop()
     assert sink.stopped is True
+
+
+class _FakeTensor:
+    """Минимальная замена torch.Tensor: только detach/cpu/numpy."""
+
+    def __init__(self, array):
+        self._array = array
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self._array
+
+
+class _FakeSileroModel:
+    """Модель Silero-заглушка: пишет вызовы и отдаёт 0,1 с звука."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def apply_tts(self, **kwargs):
+        self.calls.append(kwargs)
+        return _FakeTensor(np.full(4800, 0.05, dtype=np.float32))
+
+
+def test_silero_synthesizer_uses_configured_speaker():
+    """Silero отдаёт звук на своей частоте и передаёт голос в модель."""
+    from voice.tts import SileroSynthesizer
+
+    model = _FakeSileroModel()
+    synth = SileroSynthesizer("xenia", model_factory=lambda: model)
+    samples, rate = synth.synthesize("Слушаю, сэр.")
+    assert rate == 48000
+    assert samples.size == 4800
+    assert model.calls[0]["speaker"] == "xenia"
+    assert model.calls[0]["put_accent"] is True
+
+
+def test_silero_synthesizer_reports_failure():
+    """Недоступная модель — это SynthesisFailed, а не падение процесса."""
+    from voice.contracts import SynthesisFailed
+    from voice.tts import SileroSynthesizer
+
+    def broken():
+        raise RuntimeError("нет torch")
+
+    synth = SileroSynthesizer("xenia", model_factory=broken)
+    with pytest.raises(SynthesisFailed):
+        synth.synthesize("Слушаю, сэр.")
+
+
+def test_bank_picks_silero_engine(monkeypatch):
+    """При engine=silero банк берёт Silero, при piper — прежний синтезатор."""
+    from voice.tts import PiperSynthesizer, SileroSynthesizer
+
+    bank = VoiceBank(TtsSettings(engine="silero", speaker="kseniya"))
+    assert isinstance(bank.synthesizer, SileroSynthesizer)
+    assert bank.synthesizer._speaker == "kseniya"
+
+    bank = VoiceBank(TtsSettings(engine="piper", voice="irina"))
+    assert isinstance(bank.synthesizer, PiperSynthesizer)
+
+
+def test_speak_verbalizes_numbers(bank):
+    """Числа уходят в синтез словами: Silero иначе их проглатывает."""
+    instance, synth, sink, _speaker, _folder = bank
+    instance._fallback = None
+    instance.speak("Сейчас 21:36.")
+    assert synth.calls == ["Сейчас двадцать один тридцать шесть."]
+    assert sink.played

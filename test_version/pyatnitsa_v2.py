@@ -9,6 +9,7 @@
 Примеры запуска::
 
     python pyatnitsa_v2.py                # голос: оклик, команда, ответ
+    python pyatnitsa_v2.py --ui           # окно интерфейса (мост + оверлей)
     python pyatnitsa_v2.py --text         # только текст (проверка NLU + ядра)
     python pyatnitsa_v2.py --check        # что установлено и чего не хватает
     python pyatnitsa_v2.py --fetch-models # скачать модели VAD и голоса
@@ -44,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--text", action="store_true",
                         help="текстовый режим: без микрофона и озвучки")
+    parser.add_argument("--ui", action="store_true",
+                        help="открыть окно интерфейса (мост + окно поверх стола)")
     parser.add_argument("--check", action="store_true",
                         help="диагностика: модели, движки, устройства")
     parser.add_argument("--fetch-models", action="store_true",
@@ -118,7 +121,18 @@ def run_check(settings) -> int:
     print(f"    порог уверенности: {settings.nlu.threshold}")
 
     print("\n[5] TTS (голос)")
-    print(f"    голос: {tts['voice']} — {'готов' if tts['ready'] else 'НЕТ'}")
+    if str(getattr(settings.tts, "engine", "piper")).lower() == "silero":
+        try:
+            import torch  # noqa: F401  — без него Silero не поднимется
+
+            silero = "torch есть, модель загрузится при первом промахе"
+        except ImportError:
+            silero = "НЕТ torch — промахи уйдут на Piper"
+        print(f"    движок: Silero v4_ru, голос «{settings.tts.speaker}» ({silero})")
+        print(f"    резерв: Piper «{settings.tts.voice}» — "
+              f"{'готов' if tts['ready'] else 'НЕТ'}")
+    else:
+        print(f"    голос: {tts['voice']} — {'готов' if tts['ready'] else 'НЕТ'}")
     print(f"    фраз в банке: {len(list((BASE_DIR / 'data' / 'phrases').glob('*.wav')))}")
 
     print("\nМикрофон")
@@ -292,6 +306,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_fetch(settings)
     if args.bench:
         return run_bench(settings, args.bench)
+    if args.ui:
+        # Окно — отдельный режим: у него свой цикл (мост + оболочка), поэтому
+        # передаём управление лаунчеру, а не пытаемся ужиться в одном процессе.
+        from ui.launcher import main as launch_ui
+
+        return launch_ui(["--no-tts"] if args.no_tts else [])
     if args.text:
         return run_text(settings, args.no_tts)
     return run_voice(settings, args.no_tts, args.no_wake)

@@ -24,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import hashlib
+import io
 import queue
+import re
 import threading
 import time
 import wave
@@ -507,7 +509,89 @@ def piper_noise() -> tuple:
         except (TypeError, ValueError):
             return None
 
-    return read("PIPER_NOISE_SCALE"), read("PIPER_NOISE_W")
+    noise = read("PIPER_NOISE_SCALE")
+    width = read("PIPER_NOISE_W")
+    # 0.0 — законное значение («совсем без шума»), поэтому проверка на None,
+    # а не на ложность: иначе явный ноль молча подменялся бы каталогом.
+    if noise is None:
+        noise = voices.noise_scale()
+    if width is None:
+        width = voices.noise_width()
+    return noise, width
+
+
+#: Пауза между кусками одной фразы (после запятой) и между предложениями.
+PAUSE_COMMA = 0.16
+PAUSE_SENTENCE = 0.30
+#: Целевая длина куска. Длиннее — и Piper читает «одним дыханием», ровно и
+#: механично; короче — фраза рассыпается на рубленые обрывки. 45 знаков
+#: совпадает с обычной длиной русской клаузулы.
+CHUNK_TARGET = 45
+
+
+def split_for_speech(text: str, target: int = CHUNK_TARGET) -> list:
+    """Режет фразу по знакам препинания на куски для раздельного синтеза.
+
+    Piper синтезирует весь текст одной интонационной дугой: чем длиннее
+    фраза, тем ровнее тон и тем отчётливее «робот». Если читать по кускам и
+    вставлять паузы, у каждой части появляется своя интонация, а на месте
+    запятых и точек слышна настоящая пауза, а не её имитация внутри модели.
+
+    Куски короче ``target`` склеиваются с соседом: «сэр.» само по себе —
+    это не фраза, а обращение, и отдельная пауза перед ним звучит как
+    заминка.
+    """
+    text = " ".join(str(text or "").split())
+    if not text:
+        return []
+    parts = re.split(r"(?<=[.!?…])\s+|(?<=[,;:—])\s+", text)
+    chunks: list[str] = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if chunks and len(chunks[-1]) + 1 + len(part) <= target:
+            chunks[-1] = f"{chunks[-1]} {part}"
+        else:
+            chunks.append(part)
+    return chunks
+
+
+def render_piper(voice, text: str, syn_config) -> tuple:
+    """Синтез фразы кусками с паузами. Возвращает (кадры, частота, каналы, ширина).
+
+    Один кусок — обычный путь Piper без изменений: короткие реплики («да»,
+    «слушаю») не должны обрастать паузами. Нарезка включается только там,
+    где есть что резать.
+    """
+    chunks = split_for_speech(text) if getattr(config, "PIPER_CHUNKING", True) else []
+    if len(chunks) <= 1:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            voice.synthesize_wav(text, handle, syn_config=syn_config)
+        buffer.seek(0)
+        with wave.open(buffer, "rb") as handle:
+            return (handle.readframes(handle.getnframes()), handle.getframerate(),
+                    handle.getnchannels(), handle.getsampwidth())
+
+    frames = bytearray()
+    rate = channels = width = 0
+    for index, chunk in enumerate(chunks):
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            voice.synthesize_wav(chunk, handle, syn_config=syn_config)
+        buffer.seek(0)
+        with wave.open(buffer, "rb") as handle:
+            rate, channels, width = (handle.getframerate(), handle.getnchannels(),
+                                     handle.getsampwidth())
+            frames += handle.readframes(handle.getnframes())
+        if index < len(chunks) - 1:
+            if re.search(r"[.!?…]$", chunk):
+                gap = float(getattr(config, "PIPER_PAUSE_SENTENCE", PAUSE_SENTENCE))
+            else:
+                gap = float(getattr(config, "PIPER_PAUSE_COMMA", PAUSE_COMMA))
+            frames += b"\x00" * (int(gap * rate) * width * channels)
+    return bytes(frames), rate, channels, width
 
 
 # =====================================================================
@@ -899,8 +983,16 @@ class Speaker:
             # в кэш и «озвучиваться» при следующем запросе той же фразы.
             partial = out.with_suffix(".part.wav")
             try:
+                # По кускам: длинную фразу Piper читает одной ровной дугой,
+                # и это слышится как механичность. Паузы на запятых и точках
+                # ставятся уже после синтеза — модель о них не знает.
+                data, rate, channels, width = render_piper(
+                    voice, text, self._piper_config())
                 with wave.open(str(partial), "wb") as wav_file:
-                    voice.synthesize_wav(text, wav_file, syn_config=self._piper_config())
+                    wav_file.setnchannels(channels)
+                    wav_file.setsampwidth(width)
+                    wav_file.setframerate(rate)
+                    wav_file.writeframes(data)
                 if cancel is not None and cancel.is_set():
                     raise _SpeechCancelled
                 if not self._piper_cache_valid(partial):

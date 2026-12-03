@@ -49,3 +49,6 @@ desktop.ini
 # Резервные копии правок (brain.py.bak-2026-11-24 и подобные)
 *.bak
 *.bak-*
+
+# Личные настройки тестовой сборки: ключи API и токен Telegram.
+test_version/core37/pyatnitsa_settings.json

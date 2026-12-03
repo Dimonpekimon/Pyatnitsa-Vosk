@@ -6,14 +6,16 @@
 рядом и запускать по очереди (микрофон они делят, но порт не занимают:
 тестовая версия API не поднимает).
 
-Ярлык запускает интерпретатор с ``pyatnitsa_v2.py``, а не ``.bat``: так в
-заголовке консоли видно «Пятница», Ctrl+C останавливает конвейер штатно, а
-логи печатаются сразу. Консоль для тестовой версии — преимущество, не
-недостаток: по ней видно, какой этап сработал.
+Ярлык запускает версию **с окном** и **без консоли** (``pythonw.exe`` +
+``pyatnitsa_v2.py --ui``): двойной щелчок по «Пятница (тест)» должен вести себя
+как обычное приложение — окно и ничего больше. Логи в этом режиме пишутся в
+``app/data/pyatnitsa.log``.
 
 Запуск::
 
-    python make_shortcut.py                 # создать или обновить ярлык
+    python make_shortcut.py                 # окно, без консоли (по умолчанию)
+    python make_shortcut.py --console       # окно + консоль с логами
+    python make_shortcut.py --voice-only    # только голос, без окна
     python make_shortcut.py --remove        # удалить ярлык
     python make_shortcut.py --name "Пятница 2"
 """
@@ -30,6 +32,8 @@ ICON = BASE_DIR.parent / "app" / "assets" / "icon.ico"
 ENTRY = BASE_DIR / "pyatnitsa_v2.py"
 DEFAULT_NAME = "Пятница (тест)"
 DESCRIPTION = "Пятница — тестовая версия (VAD → KWS → STT → NLU → TTS)"
+#: Ключ окна: с ним запускается мост и настольный оверлей.
+UI_ARGUMENT = "--ui"
 
 
 def desktop_dir() -> Path:
@@ -50,8 +54,25 @@ def shortcut_path(name: str) -> Path:
     return desktop_dir() / f"{name}.lnk"
 
 
-def create(name: str) -> Path:
+def _python_for(windowless: bool) -> Path:
+    """Интерпретатор для ярлыка.
+
+    ``pythonw.exe`` — тот же Python без консольного окна: приложение выглядит
+    как обычное. Если рядом с текущим интерпретатором его нет (нестандартная
+    сборка), остаётся ``python.exe`` — лучше консоль, чем нерабочий ярлык.
+    """
+    target = Path(sys.executable)
+    if not windowless or target.name.startswith("pythonw"):
+        return target
+    candidate = target.with_name(target.name.replace("python", "pythonw", 1))
+    return candidate if candidate.exists() else target
+
+
+def create(name: str, *, windowless: bool = True, ui: bool = True) -> Path:
     """Создаёт (или перезаписывает) ярлык и возвращает его путь.
+
+    ``windowless`` — без консольного окна, ``ui`` — с окном ассистента
+    (иначе только голос в консоли).
 
     Используется ``WScript.Shell`` через pywin32 — тот же способ, что в
     ``app/make_shortcut.py``: PowerShell в этой среде блокирует COM, а
@@ -59,13 +80,13 @@ def create(name: str) -> Path:
     """
     import win32com.client  # pywin32: ленивый импорт, чтобы модуль читался и без него
 
-    target = Path(sys.executable)
+    target = _python_for(windowless)
     path = shortcut_path(name)
     shell = win32com.client.Dispatch("WScript.Shell")
     link = shell.CreateShortCut(str(path))
     link.Targetpath = str(target)
     # Аргумент в кавычках: путь может содержать пробелы (Documents, имя папки).
-    link.Arguments = f'"{ENTRY}"'
+    link.Arguments = f'"{ENTRY}" {UI_ARGUMENT}' if ui else f'"{ENTRY}"'
     link.WorkingDirectory = str(BASE_DIR)
     link.Description = DESCRIPTION
     if ICON.exists():
@@ -102,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ярлык тестовой Пятницы")
     parser.add_argument("--name", default=DEFAULT_NAME, help="имя ярлыка")
     parser.add_argument("--remove", action="store_true", help="удалить ярлык")
+    parser.add_argument("--console", action="store_true",
+                        help="с консолью: видно логи и работает Ctrl+C")
+    parser.add_argument("--voice-only", action="store_true",
+                        help="без окна: только голос в консоли")
     args = parser.parse_args(argv)
 
     if args.remove:
@@ -113,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Нет точки входа: {ENTRY}")
         return 1
 
-    path = create(args.name)
+    path = create(args.name, windowless=not args.console, ui=not args.voice_only)
     info = read_back(path)
     print(f"Ярлык: {path}")
     print(f"  цель:    {info['target']} {info['arguments']}")

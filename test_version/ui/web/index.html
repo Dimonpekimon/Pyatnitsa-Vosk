@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      Страница не грузит ничего извне: только свои файлы и поток событий
+      с локального моста. Поэтому CSP закрыт до 'self'.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Пятница</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <!-- app--dialog: окно развёрнуто в переписку; app--compact: только столбики -->
+    <div class="app app--dialog" id="app">
+      <div class="card" id="card">
+        <!-- Визуализатор: столбики уровня звука. В простое они вырождаются в
+             пунктирную линию — ровно то, что обведено на образце. -->
+        <div class="card__viz">
+          <canvas class="visualizer" id="viz"></canvas>
+        </div>
+
+        <button class="expand" id="expand" type="button" title="Свернуть / развернуть">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <path d="M2 6V2h4M14 10v4h-4M2 2l5 5M14 14l-5-5" fill="none"
+                  stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+        </button>
+
+        <div class="dialog" id="dialog">
+          <header class="dialog__head drag">
+            <span class="dot" id="dot"></span>
+            <span class="dialog__state" id="stateLabel">ЗАГРУЗКА</span>
+            <span class="badge" id="badge" hidden></span>
+            <div class="dialog__tools">
+              <button class="tool" id="toolDim" type="button" title="Полупрозрачный режим">◐</button>
+            </div>
+          </header>
+
+          <!-- Подсказка про оклик. Текст меняется по состоянию: нужен оклик или
+               ещё открыто окно продолжения. Кнопка «?» раскрывает правила. -->
+          <div class="cue-wrap" id="cueWrap">
+            <div class="cue cue--dialog" id="cue">
+              <span class="cue__text" id="cueText">Слушаю обращение…</span>
+              <button class="cue__help" id="cueHelp" type="button" title="Правила оклика">?</button>
+            </div>
+            <ul class="cue__rules" id="cueRules" hidden></ul>
+          </div>
+
+          <div class="messages" id="messages" aria-live="polite">
+            <!-- «Печатает…»: три точки, которые выделяются по очереди, пока
+                 готовится ответ. Живёт последним элементом ленты. -->
+            <div class="msg msg--assistant msg--typing" id="typing" hidden>
+              <div class="msg__role">Пятница</div>
+              <div class="typing" aria-label="Печатает">
+                <span></span><span></span><span></span>
+              </div>
+            </div>
+          </div>
+
+          <footer class="dialog__foot">
+            <input class="input" id="input" type="text" autocomplete="off"
+                   spellcheck="false" placeholder="Команда или вопрос…" />
+            <button class="btn btn--primary" id="send" type="button" title="Отправить (Enter)">
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <path d="M3 2.6 13 8l-10 5.4V2.6Z" fill="currentColor" />
+              </svg>
+            </button>
+            <button class="btn" id="stop" type="button" title="Прервать ответ">
+              <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
+                <rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" />
+              </svg>
+            </button>
+            <button class="btn" id="mute" type="button" title="Озвучка включена">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" id="muteIcon">
+                <path d="M2 6h2.4L7.6 3v10L4.4 10H2V6Z" fill="currentColor" />
+                <path d="M10 5.4a3.4 3.4 0 0 1 0 5.2M11.8 3.4a6 6 0 0 1 0 9.2"
+                      fill="none" stroke="currentColor" stroke-width="1.2"
+                      stroke-linecap="round" />
+              </svg>
+            </button>
+            <button class="btn" id="reset" type="button" title="Сбросить контекст диалога">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.7-3.8M13 2.6V6h-3.4" fill="none"
+                      stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
+                      stroke-linejoin="round" />
+              </svg>
+            </button>
+          </footer>
+        </div>
+
+        <!-- Компактный вид: диалог скрыт целиком, поэтому подсказка живёт
+             отдельным элементом поверх карточки (как в окне рабочей версии). -->
+        <div class="cue cue--compact" id="cueCompact">
+          <span class="cue__dot"></span>
+          <span class="cue__text" id="cueCompactText">Жду оклика</span>
+        </div>
+      </div>
+    </div>
+    <script src="./app.js"></script>
+  </body>
+</html>

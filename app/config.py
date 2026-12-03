@@ -29,7 +29,7 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 # Версия приложения. Одна на всё: заголовок в логе, API, диагностика.
 # __init__.__version__ держим в том же виде — selftest сверяет их.
-APP_VERSION = "3.7"
+APP_VERSION = "4.0"
 
 # Имя ассистента. Одна точка правды: отсюда берут его промпт нейросети,
 # заголовок процесса и имя файла со списком команд. Обращение (WAKE_WORDS)
@@ -264,9 +264,17 @@ PIPER_VOLUME = 1.0                  # 0.0..1.0
 PIPER_NOISE_SCALE = None            # вариативность тембра (по умолчанию 0.667)
 PIPER_NOISE_W = None                # вариативность длительности (по умолчанию 0.8)
 # Обработка тембра после синтеза (tone.py): "" — как задумано для голоса в
-# каталоге, "off" — без обработки, "soft" — мягче, "confident" — собраннее.
+# каталоге, "off" — без обработки, "soft" — мягче, "confident" — собраннее,
+# "clear" — срез низов и присутствие для тихих моделей.
 # Живёт в настройках, чтобы варианты можно было сравнивать без правки кода.
 PIPER_TONE = ""
+# Синтез по смысловым кускам с паузами на запятых и точках (tts.render_piper).
+# Piper читает длинную фразу одной ровной дугой — это и слышится как «робот».
+# Выключить можно, если понадобится старое поведение: одна фраза — один проход.
+PIPER_CHUNKING = True
+# Паузы между кусками, секунды: после запятой и после точки.
+PIPER_PAUSE_COMMA = 0.16
+PIPER_PAUSE_SENTENCE = 0.30
 
 SAPI_RATE = 185                     # pyttsx3 (SAPI5) — офлайн-резерв
 SAPI_VOLUME = 1.0
@@ -442,7 +450,8 @@ _TUNABLE = [
     "TTS_CACHE_MAX_FILES", "TTS_CACHE_TTL_DAYS",
     "PIPER_MODEL", "PIPER_VOICE", "PIPER_MODEL_URL", "PIPER_CONFIG_URL",
     "PIPER_AUTO_DOWNLOAD", "PIPER_SPEED", "PIPER_VOLUME",
-    "PIPER_NOISE_SCALE", "PIPER_NOISE_W", "PIPER_TONE", "SAPI_RATE", "SAPI_VOLUME",
+    "PIPER_NOISE_SCALE", "PIPER_NOISE_W", "PIPER_TONE", "PIPER_CHUNKING",
+    "PIPER_PAUSE_COMMA", "PIPER_PAUSE_SENTENCE", "SAPI_RATE", "SAPI_VOLUME",
     "GEMINI_API_KEY", "GEMINI_API_BASE", "GEMINI_MODEL", "GEMINI_FALLBACK_MODELS",
     "GEMINI_VISION_MODEL", "GEMINI_TIMEOUT", "GEMINI_MAX_TOKENS",
     "GEMINI_TEMPERATURE", "GEMINI_THINKING_BUDGET", "GEMINI_RECHECK_SEC",

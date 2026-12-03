@@ -16,7 +16,7 @@ import json
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path
 
-from _bootstrap import BASE_DIR, INSTALLER_DIR
+from _bootstrap import BASE_DIR
 
 # =====================================================================
 #  КОНСТАНТЫ ПУТЕЙ
@@ -31,10 +31,9 @@ PHRASES_DIR = DATA_DIR / "phrases"
 KEYWORDS_FILE = DATA_DIR / "keywords.txt"
 #: Файл настроек по умолчанию.
 SETTINGS_FILE = BASE_DIR / "settings.json"
-#: Модель распознавания ядра 3.7 — используется и как основа для KWS.
-ASR_MODEL_DIR = INSTALLER_DIR / "app" / "data" / "models" / (
-    "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"
-)
+#: Модель распознавания — своя копия в данных тестовой версии, а не из ``app``:
+#: сборка самостоятельная, чужих папок в путях быть не должно.
+ASR_MODEL_DIR = MODELS_DIR / "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"
 
 #: Допустимые частоты микрофона: 16 кГц — родная для всех моделей, остальные
 #: нужны как резерв, если устройство не умеет 16 кГц.
@@ -157,6 +156,10 @@ class TtsSettings:
     enabled: bool = True
     #: Голос Piper: irina | dmitri | ruslan | denis.
     voice: str = "irina"
+    #: Движок синтеза для фраз вне банка: silero (голос пака) | piper.
+    engine: str = "silero"
+    #: Голос Silero: baya | kseniya | xenia.
+    speaker: str = "xenia"
     #: Сколько фраз держим в памяти (готовые WAV грузятся целиком).
     cache_size: int = 64
     #: Стандартные ответы, которые обязаны звучать мгновенно.
@@ -185,7 +188,9 @@ class PipelineSettings:
     """Поведение конечного автомата."""
 
     #: Окно продолжения разговора без повторного оклика, секунды (0 — выкл).
-    follow_up_sec: float = 12.0
+    #: Шесть секунд — требование заказчика: после ответа ассистент ещё слушает
+    #: и выполняет услышанное, не заставляя повторять «Пятница».
+    follow_up_sec: float = 6.0
     #: Сколько продолжений подряд разрешаем в одном диалоге.
     follow_up_turns: int = 4
     #: Фразы, которыми разговор заканчивают.
@@ -199,6 +204,31 @@ class PipelineSettings:
     ack_delay_sec: float = 0.8
     #: Сколько реплик помнить в статистике замеров.
     history_size: int = 50
+    #: Как часто отдавать в окно уровень звука (столбики визуализатора), Гц.
+    #: 20 Гц — вдвое больше кадров анимации: между кадрами значение не «прыгает».
+    level_hz: float = 20.0
+    #: Во сколько раз усилить RMS кадра, чтобы тихая речь давала заметные
+    #: столбики: RMS живой речи 0,02…0,15, а шкала визуализатора 0…1.
+    level_gain: float = 6.0
+
+
+@dataclass(frozen=True, slots=True)
+class UiSettings:
+    """Настольное окно и мост событий (интерфейс, перенесённый от «матери»).
+
+    Отдельный блок, потому что это единственные настройки, которые нужны
+    интерфейсу, а не голосовому тракту: порт моста и размеры окна.
+    """
+
+    #: Адрес моста. Только петля: окно локальное, наружу порт не смотрит.
+    host: str = "127.0.0.1"
+    #: Порт моста. 8766 — рядом с портом ядра 3.7 (8765), чтобы не столкнуться.
+    port: int = 8766
+    #: Сколько событий помнить для окна, подключившегося позже (перезапуск,
+    #: переподключение SSE): история реплик восстанавливается без потерь.
+    event_history: int = 200
+    #: Открывать окно при запуске. `false` — только мост (для отладки и тестов).
+    open_window: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +242,7 @@ class VoiceSettings:
     nlu: NluSettings = field(default_factory=NluSettings)
     tts: TtsSettings = field(default_factory=TtsSettings)
     pipeline: PipelineSettings = field(default_factory=PipelineSettings)
+    ui: UiSettings = field(default_factory=UiSettings)
 
     def as_dict(self) -> dict:
         """Снимок для диагностики и лога запуска."""
@@ -230,6 +261,7 @@ _BLOCKS: dict[str, type] = {
     "nlu": NluSettings,
     "tts": TtsSettings,
     "pipeline": PipelineSettings,
+    "ui": UiSettings,
 }
 
 #: Поля, которые в JSON приходят списками, а в dataclass — кортежами.

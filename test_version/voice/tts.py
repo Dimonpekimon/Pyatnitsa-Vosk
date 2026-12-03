@@ -30,6 +30,7 @@ from voice.audio import AudioSink, read_wav, write_wav
 from voice.contracts import SynthesisFailed
 from voice.models import TtsModel, ensure_tts_model
 from voice.settings import PHRASES_DIR, TtsSettings
+from voice.textnorm import verbalize
 
 #: Индекс банка: нормализованная фраза → имя файла. Нужен, чтобы папку
 #: ``phrases`` можно было читать глазами, а не только хешами.
@@ -129,6 +130,79 @@ def _default_voice_factory(model_path: Path):
     return PiperVoice.load(str(model_path))
 
 
+class SileroSynthesizer:
+    """Синтез через Silero v4_ru — тот же движок, что и в голосовом паке.
+
+    Нужен для фраз, которых нет в банке: без него промах звучал бы другим
+    голосом (Piper «Ирина» или движок ядра), и Пятница «переобувалась» бы
+    посреди разговора. Модель грузится лениво: torch и 60 МБ весов не должны
+    задерживать старт, если все ответы берутся из банка.
+    """
+
+    def __init__(self, speaker: str = "xenia", sample_rate: int = 48000,
+                 model_factory: Callable[[], object] | None = None):
+        self._speaker = speaker
+        self._rate = int(sample_rate)
+        self._factory = model_factory or _default_silero_factory
+        self._model = None
+        self._lock = threading.Lock()
+        self._failed: str | None = None
+
+    @property
+    def available(self) -> bool:
+        """Загружена ли модель (до первой попытки — False)."""
+        return self._model is not None
+
+    @property
+    def sample_rate(self) -> int:
+        """Частота синтеза Silero v4_ru."""
+        return self._rate
+
+    def _ensure_model(self):
+        """Загружает модель один раз; ошибка запоминается, а не повторяется."""
+        if self._model is not None:
+            return self._model
+        if self._failed is not None:
+            raise SynthesisFailed(self._failed)
+        with self._lock:
+            if self._model is None:
+                try:
+                    started = time.perf_counter()
+                    self._model = self._factory()
+                    log(f"Голос Silero «{self._speaker}» готов за "
+                        f"{time.perf_counter() - started:.1f} с.", "info")
+                except Exception as exc:  # noqa: BLE001 - причина может быть любой
+                    self._failed = f"Silero недоступен: {exc}"
+                    raise SynthesisFailed(self._failed) from exc
+        return self._model
+
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        """Синтезирует фразу в память: (float32 отсчёты, частота)."""
+        if not normalize_phrase(text):
+            raise SynthesisFailed("пустая фраза")
+        model = self._ensure_model()
+        try:
+            # put_accent/put_yo: модель сама ставит ударения и различает ё.
+            audio = model.apply_tts(text=text, speaker=self._speaker,
+                                    sample_rate=self._rate,
+                                    put_accent=True, put_yo=True)
+        except Exception as exc:  # noqa: BLE001
+            raise SynthesisFailed(f"Silero не смог произнести фразу: {exc}") from exc
+        samples = np.asarray(audio.detach().cpu().numpy(), dtype=np.float32)
+        if samples.size == 0:
+            raise SynthesisFailed("Silero вернул пустой звук")
+        return samples, self._rate
+
+
+def _default_silero_factory():
+    """Загрузчик Silero по умолчанию: отдельная функция ради подмены в тестах."""
+    import torch
+
+    model, _ = torch.hub.load("snakers4/silero-models", "silero_tts",
+                              language="ru", speaker="v4_ru", trust_repo=True)
+    return model
+
+
 class VoiceBank:
     """Реализация :class:`voice.contracts.TtsBackend`.
 
@@ -165,8 +239,21 @@ class VoiceBank:
     def synthesizer(self) -> PiperSynthesizer:
         """Синтезатор; создаётся при первом обращении."""
         if self._synth is None:
-            self._synth = PiperSynthesizer(self._settings.voice)
+            self._synth = self._make_synthesizer()
         return self._synth
+
+    def _make_synthesizer(self):
+        """Выбирает движок синтеза по настройке ``engine``.
+
+        ``silero`` — голос пака (xenia и родня), ``piper`` — прежний путь.
+        Неизвестное значение не ломает запуск: остаётся Piper.
+        """
+        engine = str(getattr(self._settings, "engine", "piper") or "piper").lower()
+        if engine == "silero":
+            speaker = getattr(self._settings, "speaker", "xenia")
+            log(f"Синтез промахов: Silero, голос «{speaker}».", "info")
+            return SileroSynthesizer(speaker)
+        return PiperSynthesizer(self._settings.voice)
 
     @staticmethod
     def _load_index() -> dict[str, str]:
@@ -284,9 +371,30 @@ class VoiceBank:
             self._fallback.say(text, block=True)
             return
 
-        samples, rate = self.synthesizer.synthesize(text)
+        samples, rate = self._synthesize_with_fallback(text)
         self._remember(key, samples, rate)
         self.sink.play(samples, rate)
+
+    def _synthesize_with_fallback(self, text: str) -> tuple[np.ndarray, int]:
+        """Синтез с аварийным переходом на Piper.
+
+        Числа разворачиваются в слова до синтеза: Silero молча выкидывает
+        цифры, и «Сейчас 21:36» звучало бы как «Сейчас». Piper читает цифры
+        сам, но и ему слова не мешают.
+
+        Если Silero не поднялся (нет torch, битые веса), Пятница должна
+        ответить хоть каким-то голосом, а не молчанием. Piper остаётся
+        резервом ровно для этого случая.
+        """
+        spoken = verbalize(text)
+        try:
+            return self.synthesizer.synthesize(spoken)
+        except SynthesisFailed:
+            if not isinstance(self.synthesizer, SileroSynthesizer):
+                raise
+            log("Silero не смог озвучить — перехожу на Piper.", "warn")
+            self._synth = PiperSynthesizer(self._settings.voice)
+            return self._synth.synthesize(spoken)
 
     def stop(self) -> None:
         """Обрывает звук: новая команда важнее прошлого ответа."""

@@ -104,6 +104,12 @@ def build(settings: VoiceSettings | None = None, *, core,
         # прозвучит через секунду вместо мгновения).
         threading.Thread(target=_prerender, args=(tts,), name="voice-prerender",
                          daemon=True).start()
+        # Модель распознавания грузится лениво (≈2 с на этой машине). Если
+        # ждать первой фразы, человек успевает решить, что его не услышали, и
+        # повторяет команду — со стороны это выглядит как «надо говорить
+        # дважды». Греем её сразу, параллельно с предзаписью.
+        threading.Thread(target=_warmup, args=(stt,), name="voice-warmup",
+                         daemon=True).start()
 
     return VoicePipeline(config, vad=vad, kws=kws, stt=stt, nlu=nlu, tts=tts,
                          core=core, on_event=on_event)
@@ -135,3 +141,17 @@ def _prerender(tts: VoiceBank) -> None:
         from utils import log
 
         log(f"Предзапись фраз не удалась: {exc}", "warn")
+
+
+def _warmup(stt: StreamingRecognizer) -> None:
+    """Готовит модель распознавания заранее: первая фраза не ждёт загрузки.
+
+    Ошибка прогрева не смертельна: модель загрузится на первой же реплике,
+    просто с той самой задержкой, ради устранения которой прогрев и нужен.
+    """
+    from utils import log
+
+    try:
+        stt.warmup()
+    except Exception as exc:  # noqa: BLE001 - фон не должен ронять процесс
+        log(f"Прогрев распознавания не удался: {exc}", "warn")

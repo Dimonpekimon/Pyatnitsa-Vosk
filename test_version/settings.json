@@ -44,16 +44,27 @@
   "tts": {
     "enabled": true,
     "voice": "irina",
+    "engine": "silero",
+    "speaker": "xenia",
     "cache_size": 64,
     "wake_ack": "Слушаю, сэр.",
-    "delegate_unknown": true
+    "delegate_unknown": false
   },
 
   "pipeline": {
-    "follow_up_sec": 12.0,
+    "follow_up_sec": 6.0,
     "follow_up_turns": 4,
     "mic_guard_sec": 0.35,
     "ack_delay_sec": 0.8,
-    "history_size": 50
+    "history_size": 50,
+    "level_hz": 20.0,
+    "level_gain": 6.0
+  },
+
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 8766,
+    "event_history": 200,
+    "open_window": true
   }
 }

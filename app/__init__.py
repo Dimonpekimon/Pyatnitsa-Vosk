@@ -6,5 +6,5 @@
 Мозг: Gemini API (бесплатный тариф).
 """
 
-__version__ = "3.7"
+__version__ = "4.0"
 __all__ = ["__version__"]
