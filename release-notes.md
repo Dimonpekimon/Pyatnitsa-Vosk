@@ -125,7 +125,7 @@ GPU. Мозг — Gemini или любой OpenAI-совместимый шлю�
 4. Готово: ярлык «Пятница» на рабочем столе. Скажите «Пятница».
 
 Подробная инструкция, включая проверку на чистой виртуалке:
-[installer/BUILD.md](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/blob/main/installer/BUILD.md)
+[BUILD.md](https://github.com/Dimonpekimon/Pyatnitsa-Vosk/blob/main/BUILD.md)
 
 ## Тестовая сборка
 

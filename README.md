@@ -174,7 +174,7 @@ cd installer/test_version && python -m pytest -q    # конвейер: 144 те
 распознавание → NLU → команда. Он же ловит расхождение копии ядра с рабочей
 версией по числу команд, формулировок и ответов.
 
-CI гоняет `ruff` и модульные тесты на каждый push —
+Конфиг CI — `ruff` и модульные тесты на каждый push — в
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ---
