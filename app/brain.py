@@ -877,11 +877,15 @@ class Brain:
         for candidate in candidates:
             if self.provider == "openai":
                 messages = self._messages_openai(prompt, image_b64, image_mime)
-                attempt = lambda m=candidate: self._post_openai(m, messages, temperature)
+
+                def attempt(m=candidate):
+                    return self._post_openai(m, messages, temperature)
             else:
                 payload = self._payload(prompt, image_b64=image_b64,
                                         image_mime=image_mime, temperature=temperature)
-                attempt = lambda m=candidate: self._post(m, payload)
+
+                def attempt(m=candidate):
+                    return self._post(m, payload)
             try:
                 data = attempt()
                 used_model = candidate
