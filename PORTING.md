@@ -188,6 +188,12 @@ app/platform_layer/
   теста Windows-адаптера полагались на то, что в домашнем каталоге раннера есть
   «Загрузки» и «Рабочий стол». Теперь домашний каталог в тестах подменяется
   временным — проверяется адаптер, а не содержимое машины.
+  Следующий прогон поймал вторую: на раннере нет звукового сервера, и
+  `import sounddevice` падал с `PortAudioError` — это не `ImportError`, поэтому
+  прежняя защита в `tts.py` и `speech.py` его не ловила, и не импортировались
+  `tts`, `speech` и `pyatnitsa_core`. Теперь импорт звука ловится шире, без
+  звука озвучка уходит на запасной путь платформы, а на это есть отдельный тест
+  `AudioUnavailableTests`.
 
 Windows-only пакеты в `requirements.txt` помечены `; sys_platform == "win32"`
 (pywin32, pycaw, comtypes, семь `winrt-*`). На Linux pip их пропускает —
@@ -266,9 +272,12 @@ openSUSE — разница только в том, чем ставить пак
 * Колёса под Python 3.14 на Linux для `sherpa-onnx`, `piper-tts`, `av` — первый
   прогон `tests-linux` покажет. Если какое-то не собирается, это отдельная
   задача: пин версии или отложенный импорт, но не «убрать из requirements».
-* `sounddevice` на Linux требует системный PortAudio (`libportaudio2`). Для
-  платформенных тестов он не нужен: они не импортируют `tts`. Если понадобится
-  на следующих этапах — добавляется `apt-get install -y libportaudio2`.
+* `sounddevice` на Linux требует системный PortAudio (`libportaudio2`), а он —
+  ещё и работающий звуковой сервер (PipeWire/PulseAudio). На headless-машине
+  `import sounddevice` падает с `PortAudioError`; это учтено: `tts.py` и
+  `speech.py` ловят не только `ImportError`, и приложение поднимается без звука,
+  а озвучка уходит на `paplay`/`aplay`. Проверяется тестом
+  `test_platform_imports.AudioUnavailableTests`.
 * Реальный запуск `main.py` на Linux не проверялся: машины нет. Импорт ядра
   без Windows-пакетов уже проходит (`test_platform_imports`), поэтому остаются
   этапы 6–8: настройки в XDG вместо каталога программы, UI и упаковка.

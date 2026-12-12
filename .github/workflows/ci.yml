@@ -95,9 +95,11 @@ jobs:
           cache: pip
           cache-dependency-path: app/requirements.txt
       - name: Системные библиотеки
-        # sounddevice — обёртка над PortAudio: без него импорт tts падает с
-        # OSError ещё до первого звука. Для платформенных тестов звук не нужен,
-        # но test_platform_imports импортирует ядро целиком.
+        # sounddevice — обёртка над PortAudio: без самой библиотеки импорт
+        # падает с OSError. Ставим её, чтобы цепочка импорта была как на
+        # десктопе. Звукового сервера на раннере нет, поэтому PortAudio
+        # поднимется не полностью — это уже учтено в tts.py и speech.py
+        # (ловят PortAudioError, а не только ImportError).
         run: sudo apt-get update && sudo apt-get install -y libportaudio2
       - name: Зависимости
         run: python -m pip install --upgrade pip -r app/requirements.txt

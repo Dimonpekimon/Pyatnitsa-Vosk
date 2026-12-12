@@ -46,7 +46,12 @@ except ImportError:
 try:
     import sounddevice as sd
     HAS_SD = True
-except ImportError:
+except Exception:  # noqa: BLE001
+    # PortAudio поднимается уже при импорте. На Linux без звукового сервера
+    # (headless, контейнер, CI) это падает с ``PortAudioError`` — это не
+    # ImportError, поэтому ловим шире. Без sounddevice озвучка уходит на
+    # платформенный запасной путь (MCI в Windows, paplay в Linux), а не роняет
+    # импорт всего приложения. На Windows импорт проходит как раньше.
     HAS_SD = False
 
 try:

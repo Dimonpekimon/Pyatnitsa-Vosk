@@ -55,7 +55,10 @@ try:
     import sounddevice as sd
 
     HAS_SD = True
-except ImportError:
+except Exception:  # noqa: BLE001
+    # PortAudio поднимается при импорте и на Linux без звукового сервера
+    # падает с ``PortAudioError``, а не с ImportError: ловим шире, иначе
+    # микрофонная часть роняет импорт ядра на headless-машине.
     sd = None  # type: ignore[assignment]
     HAS_SD = False
 
