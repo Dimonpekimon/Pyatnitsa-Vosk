@@ -8,16 +8,12 @@
 from __future__ import annotations
 
 import csv
-import ctypes
 import io
 import os
 import re
 import shutil
 import socket
-import subprocess
-import time
 from difflib import SequenceMatcher
-from pathlib import Path
 
 import config
 from platform_layer import get_platform
@@ -32,29 +28,18 @@ class SystemMixin:
     # ---------------- ГРОМКОСТЬ ----------------
     def volume(self, direction: str = "up", step: float = 0.1,
                level: int | None = None) -> str:
-        if not config.FEATURES["pycaw"]:
-            return "Для управления звуком установите pycaw: pip install pycaw comtypes"
+        """Громкость: Core Audio на Windows, pactl на Linux.
+
+        Проверка «есть ли pycaw» переехала в windows-адаптер: на Linux звук
+        работает без pycaw, и общая логика не должна про него спрашивать.
+        """
         return platform_call(get_platform().media.volume, direction, step, level)
 
     # ---------------- ЯРКОСТЬ ----------------
     def brightness(self, direction: str = "up", step: int = 10,
                    level: int | None = None) -> str:
-        if not config.FEATURES["screen_brightness_control"]:
-            return "Установите screen-brightness-control: pip install screen-brightness-control"
-        try:
-            import screen_brightness_control as sbc
-
-            values = sbc.get_brightness()
-            current = values[0] if isinstance(values, list) else values
-            if level is not None:
-                new_level = min(100, max(0, int(level)))
-            else:
-                new_level = min(100, max(0, current + (step if direction == "up" else -step)))
-            sbc.set_brightness(new_level)
-            return f"Яркость экрана теперь {new_level} процентов."
-        except Exception as exc:  # noqa: BLE001
-            _fail("яркость", f"Ошибка управления яркостью: {exc}")
-            return "Не удалось изменить яркость, сэр."
+        """Яркость: screen-brightness-control на Windows, brightnessctl на Linux."""
+        return platform_call(get_platform().media.brightness, direction, step, level)
 
     # ---------------- ПИТАНИЕ ----------------
     def lock_screen(self) -> str:
@@ -176,85 +161,27 @@ class SystemMixin:
 
     @staticmethod
     def _activate_window(hwnd) -> bool:
-        """ShowWindow + SetForegroundWindow, при отказе — через AttachThreadInput.
+        """Выводит окно вперёд средствами платформы.
 
-        Windows не даёт менять фокус «чужому» потоку: SetForegroundWindow
-        возвращает 0 и мигает кнопка на панели задач. Присоединяемся к потоку
-        активного окна, пробуем снова и повторяем через 120 мс — этого хватает
-        UWP-приложениям (Калькулятор, Параметры), которые поднимаются не с
-        первого раза.
+        В Windows это ``ShowWindow`` + ``SetForegroundWindow`` с обходом
+        запрета на смену фокуса чужому потоку, в Linux — ``wmctrl``.
         """
-        try:
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Окна недоступны: {exc}")
-            return False
-
-        SW_RESTORE = 9
-        for attempt in range(2):
-            try:
-                user32.ShowWindow(hwnd, SW_RESTORE)
-                if user32.SetForegroundWindow(hwnd):
-                    return True
-                foreground = user32.GetForegroundWindow()
-                foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
-                own_thread = kernel32.GetCurrentThreadId()
-                attached = bool(user32.AttachThreadInput(own_thread, foreground_thread, True))
-                try:
-                    user32.BringWindowToTop(hwnd)
-                    user32.SetForegroundWindow(hwnd)
-                finally:
-                    if attached:
-                        user32.AttachThreadInput(own_thread, foreground_thread, False)
-                if user32.GetForegroundWindow() == hwnd:
-                    return True
-            except Exception as exc:  # noqa: BLE001
-                _fail("окна", f"Не удалось вывести окно: {exc}")
-                return False
-            if attempt == 0:
-                time.sleep(0.12)
-        return False
-
-    def _foreground_window(self):
-        import win32gui
-        return win32gui.GetForegroundWindow()
+        return platform_flag(get_platform().window_manager.activate, str(hwnd))
 
     def close_window(self) -> str:
-        if not config.FEATURES["win32gui"]:
-            return "Установите pywin32: pip install pywin32"
-        try:
-            import win32con
-            import win32gui
-            win32gui.PostMessage(self._foreground_window(), win32con.WM_CLOSE, 0, 0)
+        if platform_flag(get_platform().window_manager.close_active):
             return "Закрыл активное окно."
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Ошибка закрытия окна: {exc}")
-            return "Не удалось закрыть окно."
+        return "Не удалось закрыть окно."
 
     def minimize_window(self) -> str:
-        if not config.FEATURES["win32gui"]:
-            return "Установите pywin32: pip install pywin32"
-        try:
-            import win32con
-            import win32gui
-            win32gui.ShowWindow(self._foreground_window(), win32con.SW_MINIMIZE)
+        if platform_flag(get_platform().window_manager.minimize_active):
             return "Свернул окно."
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Ошибка сворачивания: {exc}")
-            return "Не удалось свернуть окно."
+        return "Не удалось свернуть окно."
 
     def maximize_window(self) -> str:
-        if not config.FEATURES["win32gui"]:
-            return "Установите pywin32: pip install pywin32"
-        try:
-            import win32con
-            import win32gui
-            win32gui.ShowWindow(self._foreground_window(), win32con.SW_MAXIMIZE)
+        if platform_flag(get_platform().window_manager.maximize_active):
             return "Развернул окно на весь экран."
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Ошибка разворачивания: {exc}")
-            return "Не удалось развернуть окно."
+        return "Не удалось развернуть окно."
 
     def list_windows(self) -> str:
         """Заголовки видимых окон.
@@ -318,62 +245,23 @@ class SystemMixin:
 
     @staticmethod
     def _window_handles() -> list:
-        """Пары ``(hwnd, заголовок)`` видимых окон в Z-порядке.
+        """Пары ``(дескриптор, заголовок)`` видимых окон в Z-порядке.
 
-        ``EnumWindows`` идёт от верхнего окна вниз, поэтому первым в списке
-        оказывается то, что человек видит перед собой. Дескриптор нужен
-        :meth:`focus_window`: по одному заголовку окно не активировать.
+        Дескриптор нужен :meth:`focus_window`: по одному заголовку окно не
+        активировать. Его формат знает только платформа — здесь он
+        непрозрачен.
         """
-        try:
-            user32 = ctypes.windll.user32
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Окна недоступны: {exc}")
-            return []
-
-        found: list = []
-        seen: set = set()
-        prototype = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-
-        def collect(hwnd, _lparam):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            length = int(user32.GetWindowTextLengthW(hwnd))
-            if length <= 0:
-                return True
-            buffer = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buffer, length + 1)
-            title = " ".join((buffer.value or "").split())
-            if title and title not in seen:
-                seen.add(title)
-                found.append((int(hwnd), title))
-            return True
-
-        try:
-            user32.EnumWindows(prototype(collect), 0)
-        except Exception as exc:  # noqa: BLE001
-            _fail("окна", f"Ошибка перечисления окон: {exc}")
-        return found
+        return get_platform().window_manager.handles()
 
     @classmethod
     def _window_titles(cls) -> list:
         """Заголовки видимых окон в Z-порядке: сверху активное."""
-        return [title for _hwnd, title in cls._window_handles()]
+        return [title for _handle, title in cls._window_handles()]
 
     @staticmethod
     def foreground_title() -> str:
         """Заголовок активного окна. Пустая строка, если узнать не удалось."""
-        try:
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetForegroundWindow()
-            length = int(user32.GetWindowTextLengthW(hwnd))
-            if length <= 0:
-                return ""
-            buffer = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buffer, length + 1)
-            return " ".join((buffer.value or "").split())
-        except Exception as exc:  # noqa: BLE001
-            _fail("активное окно", f"Не удалось прочитать активное окно: {exc}")
-            return ""
+        return get_platform().window_manager.foreground_title()
 
     @staticmethod
     def parse_tasklist(csv_text: str) -> list:
@@ -398,38 +286,9 @@ class SystemMixin:
             totals[name] = (count + 1, total + memory)
         return [(name, count, memory) for name, (count, memory) in totals.items()]
 
-    @staticmethod
-    def _oem_encoding() -> str:
-        """Кодировка консоли: tasklist пишет в OEM, а не в UTF-8."""
-        try:
-            code_page = int(ctypes.windll.kernel32.GetOEMCP())
-        except Exception as exc:  # noqa: BLE001
-            # Молча подставлять cp866 нельзя: на машине с другой кодовой
-            # страницей это даёт мусор вместо имён процессов.
-            _fail("кодировка консоли",
-                  f"Не удалось определить кодировку консоли: {exc}")
-            return "cp866"
-        return {65001: "utf-8", 437: "cp437", 850: "cp850",
-                852: "cp852", 855: "cp855", 866: "cp866"}.get(code_page, "cp866")
-
     def running_processes(self) -> list:
         """Все процессы: [(имя_образа, экземпляров, память_КБ)]."""
-        try:
-            result = subprocess.run(
-                ["tasklist", "/FO", "CSV", "/NH"],
-                capture_output=True, timeout=20,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except Exception as exc:  # noqa: BLE001
-            _fail("процессы", f"tasklist не ответил: {exc}")
-            return []
-        raw = result.stdout or b""
-        if isinstance(raw, str):  # на случай text=True в будущем
-            text = raw
-        else:
-            # errors="replace": имена пострадают максимум частично, цифры — нет.
-            text = raw.decode(self._oem_encoding(), "replace")
-        return self.parse_tasklist(text)
+        return get_platform().system.running_processes()
 
     @staticmethod
     def _shorten(text: str, limit: int) -> str:
@@ -491,24 +350,8 @@ class SystemMixin:
 
     # ---------------- КОРЗИНА ----------------
     def empty_trash(self) -> str:
-        """Безопасная очистка корзины через штатную команду Windows.
-
-        Прежний вариант (``rd /s /q C:\\$Recycle.Bin``) удалял саму служебную
-        папку, требовал прав администратора и мог повредить систему.
-        """
-        try:
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 "Clear-RecycleBin -Force -Confirm:$false -ErrorAction SilentlyContinue"],
-                capture_output=True, text=True, timeout=60,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if result.returncode == 0:
-                return "Корзина очищена."
-            return "Корзина уже пуста или очистка недоступна."
-        except Exception as exc:  # noqa: BLE001
-            _fail("корзина", f"Ошибка очистки корзины: {exc}")
-            return "Не удалось очистить корзину."
+        """Очистка корзины штатными средствами платформы."""
+        return platform_call(get_platform().system.empty_trash)
 
     # ---------------- СВЕДЕНИЯ О КОМПЬЮТЕРЕ ----------------
     # Всё ниже — через системные вызовы Windows (ctypes) и стандартную
@@ -548,30 +391,7 @@ class SystemMixin:
         числа, а голосовому ответу — готовая фраза. Нули означают «прочитать
         не удалось».
         """
-        try:
-            class _MemoryStatus(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong),
-                    ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            status = _MemoryStatus()
-            status.dwLength = ctypes.sizeof(_MemoryStatus)
-            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return (0, 0.0, 0.0)
-            total = status.ullTotalPhys / (1024 ** 3)
-            used = (status.ullTotalPhys - status.ullAvailPhys) / (1024 ** 3)
-            return (int(status.dwMemoryLoad), used, total)
-        except Exception as exc:  # noqa: BLE001
-            _fail("память", f"Ошибка чтения памяти: {exc}")
-            return (0, 0.0, 0.0)
+        return get_platform().system.memory_usage()
 
     @classmethod
     def memory(cls) -> str:
@@ -585,50 +405,13 @@ class SystemMixin:
 
     @staticmethod
     def cpu_load(sample: float = 0.15) -> int:
-        """Загрузка процессора в процентах. -1 — прочитать не удалось.
-
-        Считается по разнице счётчиков ``GetSystemTimes`` за короткое окно:
-        в ядре Windows время простоя входит в «ядро», поэтому занятость —
-        это всё время минус простой. Мгновенного значения в системе нет,
-        а опрос через WMI стоил бы сотни миллисекунд.
-        """
-        try:
-            kernel32 = ctypes.windll.kernel32
-            idle = ctypes.c_ulonglong()
-            kernel = ctypes.c_ulonglong()
-            user = ctypes.c_ulonglong()
-
-            def snapshot() -> tuple:
-                ok = kernel32.GetSystemTimes(ctypes.byref(idle),
-                                             ctypes.byref(kernel),
-                                             ctypes.byref(user))
-                if not ok:
-                    raise OSError("GetSystemTimes")
-                return idle.value, kernel.value + user.value
-
-            idle_before, total_before = snapshot()
-            time.sleep(max(0.05, min(float(sample), 1.0)))
-            idle_after, total_after = snapshot()
-            total = total_after - total_before
-            if total <= 0:
-                return -1
-            busy = total - (idle_after - idle_before)
-            return max(0, min(100, round(100 * busy / total)))
-        except Exception as exc:  # noqa: BLE001
-            _fail("процессор", f"Загрузка процессора не прочиталась: {exc}")
-            return -1
+        """Загрузка процессора в процентах. -1 — прочитать не удалось."""
+        return get_platform().system.cpu_load(sample)
 
     @staticmethod
     def uptime_seconds() -> int:
         """Секунды с момента загрузки. 0 — прочитать не удалось."""
-        try:
-            func = ctypes.windll.kernel32.GetTickCount64
-            # По умолчанию ctypes вернул бы c_int и обнулился бы через 24,9 суток.
-            func.restype = ctypes.c_ulonglong
-            return int(func() // 1000)
-        except Exception as exc:  # noqa: BLE001
-            _fail("время работы", f"Ошибка чтения времени работы: {exc}")
-            return 0
+        return get_platform().system.uptime_seconds()
 
     @classmethod
     def uptime(cls) -> str:
@@ -679,24 +462,10 @@ class SystemMixin:
     def processor(self) -> str:
         """Имя процессора и число логических ядер.
 
-        ``platform.processor()`` на Windows отдаёт «Intel64 Family 6 Model…»,
-        по чему модель не узнать, поэтому берём строку из реестра — там она
-        ровно такая, как в «Свойствах системы».
+        Имя берётся у платформы: в Windows это строка из реестра (ровно как в
+        «Свойствах системы»), в Linux — ``model name`` из ``/proc/cpuinfo``.
         """
-        name = ""
-        try:
-            import winreg
-
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-            ) as key:
-                name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0])
-        except (OSError, ImportError):
-            import platform
-
-            name = platform.processor() or ""
-        name = re.sub(r"\s+", " ", name).strip()
+        name = re.sub(r"\s+", " ", get_platform().system.processor() or "").strip()
         cores = os.cpu_count() or 0
         if not name:
             return (f"Процессор: {cores} логических ядер." if cores
@@ -720,82 +489,28 @@ class SystemMixin:
         ])
 
     def open_common_folder(self, raw: str) -> str:
-        """Открывает стандартную папку пользователя: «открой загрузки»."""
-        text = normalize_text(raw)
-        home = Path.home()
-        folders = (
-            (("загрузк", "download"), home / "Downloads", "Загрузки"),
-            (("рабочий стол", "desktop"), home / "Desktop", "Рабочий стол"),
-            (("картинк", "изображени", "picture"), home / "Pictures", "Изображения"),
-            (("музык", "music"), home / "Music", "Музыка"),
-            (("видео", "video"), home / "Videos", "Видеозаписи"),
-            (("документ", "document"), home / "Documents", "Документы"),
-        )
-        for keys, path, label in folders:
-            if any(key in text for key in keys):
-                if not path.exists():
-                    return f"Папка «{label}» не найдена, сэр."
-                if not platform_flag(get_platform().apps.open_uri, str(path)):
-                    return f"Не удалось открыть папку «{label}», сэр."
-                return f"Открываю папку «{label}»."
-        return "Какую папку открыть, сэр? Например, «открой загрузки»."
+        """Открывает стандартную папку пользователя: «открой загрузки».
 
-    # ---------------- НАСТРОЙКИ WINDOWS ----------------
-    #: Страницы «Параметров» Windows. URI открывается системным обработчиком
-    #: через платформенный слой — это штатный способ, отдельные библиотеки не
-    #: нужны. Таблица остаётся здесь: она про команды и русские названия, а не
-    #: про WinAPI.
-    _SETTINGS_PAGES = (
-        (("панель управления", "control panel"), "control", "панель управления"),
-        (("bluetooth", "блютуз", "блютус", "блютуф"), "ms-settings:bluetooth", "настройки Bluetooth"),
-        (("звук", "динамик", "аудио", "наушник"), "ms-settings:sound", "настройки звука"),
-        (("дисплей", "экран", "монитор"), "ms-settings:display", "настройки экрана"),
-        (("wifi", "вайфай", "wi-fi", "сеть", "интернет"), "ms-settings:network", "настройки сети"),
-        (("обновлен", "update"), "ms-settings:windowsupdate", "центр обновления Windows"),
-        (("принтер", "печать"), "ms-settings:printers", "настройки принтеров"),
-        (("приложени", "программ"), "ms-settings:appsfeatures", "настройки приложений"),
-        (("аккумулятор", "батаре", "питани"), "ms-settings:batterysaver", "настройки питания"),
-        (("конфиденциальн", "приватн"), "ms-settings:privacy", "настройки конфиденциальности"),
-        (("учетн", "аккаунт"), "ms-settings:yourinfo", "настройки учётной записи"),
-        (("дата", "время", "язык", "раскладк"), "ms-settings:dateandtime", "дата и время"),
-        (("мыш", "клавиатур", "тачпад"), "ms-settings:mousetouchpad", "настройки мыши"),
-        (("персонализац", "обои", "тему"), "ms-settings:personalization", "персонализация"),
-    )
+        Имена папок и способ открытия знает платформа: на Windows это
+        ``Downloads``/``Pictures``, на Linux — ``$XDG_*_DIR`` и xdg-open.
+        """
+        return platform_call(get_platform().apps.open_common_folder, raw)
 
+    # ---------------- НАСТРОЙКИ СИСТЕМЫ ----------------
     def open_settings(self, raw: str = "") -> str:
-        """Открывает «Параметры» Windows — сразу нужный раздел, если он назван."""
-        text = normalize_text(raw)
-        uri, label = "ms-settings:", "параметры Windows"
-        for keys, page, name in self._SETTINGS_PAGES:
-            if any(key in text for key in keys):
-                uri, label = page, name
-                break
-        if not platform_flag(get_platform().apps.open_uri, uri):
-            return "Не удалось открыть настройки, сэр."
-        return f"Открываю {label}."
+        """Открывает системные настройки — сразу нужный раздел, если он назван.
+
+        Страницы «Параметров» Windows (``ms-settings:``) живут в
+        ``platform_layer/windows/apps.py``: этот URI существует только в
+        Windows, а на Linux свои приложения настроек.
+        """
+        return platform_call(get_platform().apps.open_settings, raw)
 
     # ---------------- РАБОЧИЙ СТОЛ ----------------
     @staticmethod
     def show_desktop() -> str:
         """Сворачивает все окна — то же, что Win+D, но без нажатия клавиш."""
-        try:
-            import win32con
-            import win32gui
-        except ImportError:
-            return "Нужен pywin32: pip install pywin32"
-        hidden = []
-
-        def collect(hwnd, _):
-            if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd).strip():
-                win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-                hidden.append(hwnd)
-
-        try:
-            win32gui.EnumWindows(collect, None)
-        except Exception as exc:  # noqa: BLE001
-            _fail("рабочий стол", f"Не удалось свернуть окна: {exc}")
-            return "Не удалось свернуть окна, сэр."
-        return "Свернул все окна." if hidden else "Открытых окон нет, сэр."
+        return platform_call(get_platform().window_manager.show_desktop)
 
     # ---------------- ИНТЕРНЕТ И КУРСЫ ----------------
     @staticmethod

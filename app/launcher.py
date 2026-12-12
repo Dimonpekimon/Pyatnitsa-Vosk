@@ -22,7 +22,6 @@ PyInstaller-ом и работает сам по себе:
 
 from __future__ import annotations
 
-import ctypes
 import os
 import shutil
 import socket
@@ -222,12 +221,14 @@ def python_candidates(root: Path):
 # ------------------------------------------------------------------ сообщения
 
 def _message(text: str, title: str = APP_NAME, error: bool = True) -> None:
-    """Окно с сообщением: из Проводника консоли нет, иначе ошибка не видна."""
-    flags = 0x10 if error else 0x40          # MB_ICONERROR / MB_ICONINFORMATION
-    try:
-        ctypes.windll.user32.MessageBoxW(None, text, title, flags)
-    except Exception:  # noqa: BLE001
-        print(f"{title}: {text}")
+    """Окно с сообщением: из Проводника консоли нет, иначе ошибка не видна.
+
+    Окно показывает платформенный слой: на Windows это ``MessageBoxW``, на
+    Linux — zenity/kdialog/yad, а если их нет — вывод в консоль.
+    """
+    from platform_layer import get_platform
+
+    get_platform().notify.show_message(title, text, error)
 
 
 # --------------------------------------------------------------------- запуск

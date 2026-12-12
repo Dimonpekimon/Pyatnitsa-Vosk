@@ -35,6 +35,7 @@ import tts
 import updates
 import voices
 import api
+from platform_layer.windows import apps as windows_apps
 from actions import (
     _city_alias,
     _city_candidates,
@@ -1054,8 +1055,8 @@ def main() -> int:
           or actions.Actions.find_shortcut("телеграм").exists(), True)
     check("есть открытие настроек Windows", hasattr(actions.Actions, "open_settings"), True)
     check("настройки Bluetooth — отдельная страница",
-          any("ms-settings:bluetooth" == page
-              for _keys, page, _name in actions.Actions._SETTINGS_PAGES), True)
+          any(page == "ms-settings:bluetooth"
+              for _keys, page, _name in windows_apps.SETTINGS_PAGES), True)
     check("есть сворачивание всех окон", hasattr(actions.Actions, "show_desktop"), True)
     check("есть проверка интернета", hasattr(actions.Actions, "check_internet"), True)
     check("проверка интернета отвечает строкой",

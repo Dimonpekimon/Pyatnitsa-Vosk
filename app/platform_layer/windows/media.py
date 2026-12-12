@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """Media для Windows: снимок экрана, мультимедийные клавиши, звук, яркость.
 
-Громкость и медиа-клавиши перенесены из ``actions/system.py`` и
-``actions/media.py`` без изменения поведения (этап 1). Снимок экрана и
-яркость пока делегируют в ``Actions``: ``ImageGrab`` и
-``screen-brightness-control`` кроссплатформенны и переедут на этапах 3–4
-вместе со своими Linux-реализациями.
+Громкость, медиа-клавиши и снимок экрана перенесены из ``actions/system.py``
+и ``actions/media.py`` без изменения поведения (этап 1). Яркость пока
+делегирует в ``Actions``: ``screen-brightness-control`` кроссплатформен и
+переедет на этапе 4 вместе со своей Linux-реализацией.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import ctypes
 from pathlib import Path
 
-from ._actions import get_actions
 from ._failures import note_failure as _fail
 
 
@@ -26,14 +24,50 @@ class WindowsMedia:
         self._volume = None
 
     # ---------------- ЭКРАН ----------------
-    def screenshot(self, prefix: str = "Screenshot") -> Path | None:
-        """Снимок всех экранов с таймаутом (см. ``Actions.screenshot``)."""
-        return get_actions().screenshot(prefix=prefix)
+    def can_grab(self) -> bool:
+        """Снимок возможен, если установлен Pillow (``ImageGrab``)."""
+        from config import FEATURES
+
+        return bool(FEATURES["PIL"])
+
+    def grab(self, path: Path) -> bool:
+        """Снимок всех экранов через ``ImageGrab``."""
+        try:
+            from PIL import ImageGrab
+
+            ImageGrab.grab(all_screens=True).save(path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _fail("скриншот", f"ImageGrab не снял экран: {exc}")
+            return False
 
     def brightness(self, direction: str = "up", step: int = 10,
                    level: int | None = None) -> str:
-        """Яркость через WMI/DDC (screen-brightness-control)."""
-        return get_actions().brightness(direction, step, level)
+        """Яркость через WMI/DDC (``screen-brightness-control``).
+
+        Проверка наличия пакета здесь, а не в общей логике: на Linux яркость
+        делает brightnessctl, и требование «поставьте screen-brightness-control»
+        там было бы просто неправдой.
+        """
+        from config import FEATURES
+
+        if not FEATURES["screen_brightness_control"]:
+            return ("Установите screen-brightness-control: "
+                    "pip install screen-brightness-control")
+        try:
+            import screen_brightness_control as sbc
+
+            values = sbc.get_brightness()
+            current = values[0] if isinstance(values, list) else values
+            if level is not None:
+                new_level = min(100, max(0, int(level)))
+            else:
+                new_level = min(100, max(0, current + (step if direction == "up" else -step)))
+            sbc.set_brightness(new_level)
+            return f"Яркость экрана теперь {new_level} процентов."
+        except Exception as exc:  # noqa: BLE001
+            _fail("яркость", f"Ошибка управления яркостью: {exc}")
+            return "Не удалось изменить яркость, сэр."
 
     # ---------------- КЛАВИШИ ----------------
     def media_key(self, vk_code: int) -> None:
@@ -66,6 +100,12 @@ class WindowsMedia:
     def volume(self, direction: str = "up", step: float = 0.1,
                level: int | None = None) -> str:
         """Меняет громкость через Core Audio."""
+        from config import FEATURES
+
+        if not FEATURES["pycaw"]:
+            # Проверка именно здесь: на Linux звук идёт через pactl, и
+            # «поставьте pycaw» там было бы советом поставить ненужное.
+            return "Для управления звуком установите pycaw: pip install pycaw comtypes"
         try:
             volume = self._volume_interface()
             if direction == "mute":

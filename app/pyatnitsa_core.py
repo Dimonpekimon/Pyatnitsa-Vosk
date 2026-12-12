@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import re
 import sys
 import threading
@@ -2592,15 +2591,9 @@ class Pyatnitsa(DialogHandlers, AppHandlers, SystemHandlers,
         в диспетчере задач так и написано. Здесь — вежливая попытка.
         """
         title = getattr(config, "PROCESS_TITLE", config.ASSISTANT_NAME)
-        try:
-            ctypes.windll.kernel32.SetConsoleTitleW(title)
-        except Exception:  # noqa: BLE001
-            pass
-        try:  # запасной путь, если ctypes недоступен
-            import win32api
-            win32api.SetConsoleTitle(title)
-        except Exception:  # noqa: BLE001
-            pass
+        from platform_layer import get_platform
+
+        get_platform().system.set_console_title(title)
 
     def run(self) -> None:
         self._set_process_title()

@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """Linux-реализация платформенного слоя.
 
-Этап 0 закрыл только фундамент: каталоги по XDG работают по-настоящему,
-остальные группы — заглушки, которые падают с понятным сообщением. Так видно
-не «тихо ничего не произошло», а конкретную недоделку и её этап в PORTING.md.
+Все группы реализованы через то, что есть в любом дистрибутиве: XDG-каталоги,
+xdg-open, .desktop-файлы, notify-send, pactl, brightnessctl, loginctl, /proc и
+/sys. Ни одной новой зависимости Python это не требует — только системные
+пакеты, и каждый адаптер сам проверяет, что из них установлено.
 
-Пути не заглушка намеренно: XDG — это не системный API, а обычные переменные
-окружения, и они одинаково работают на любом дистрибутиве (Arch, Debian,
-Fedora). Поэтому этап 0 уже даёт Linux рабочие каталоги настроек и кэша.
+Философия та же, что была у заглушек: молчаливый no-op опаснее ошибки. Если
+инструмента нет, адаптер возвращает готовую фразу для голоса («для звука нужен
+pactl») и пишет причину в журнал сбоев, а не делает вид, что всё сработало.
 """
 
 from __future__ import annotations
@@ -20,13 +21,15 @@ from .media import LinuxMedia
 from .notify import LinuxNotify
 from .ocr import LinuxOcr
 from .power import LinuxPower
+from .system import LinuxSystem
 from .tts_playback import LinuxTtsPlayback
+from .window_manager import LinuxWindowManager
 
 __all__ = ["build_platform"]
 
 
 def build_platform() -> Platform:
-    """Собирает Linux-реализацию: рабочие пути и заглушки остальных групп."""
+    """Собирает Linux-реализацию всех групп."""
     return Platform(
         name="linux",
         paths=linux_dirs(),
@@ -37,4 +40,6 @@ def build_platform() -> Platform:
         clipboard=LinuxClipboard(),
         ocr=LinuxOcr(),
         tts=LinuxTtsPlayback(),
+        system=LinuxSystem(),
+        window_manager=LinuxWindowManager(),
     )

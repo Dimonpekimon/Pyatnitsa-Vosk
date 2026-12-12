@@ -6,10 +6,10 @@
 ``"winrt.windows.media.ocr"``, сообщения об ошибках. Строковый поиск валил бы
 тест на них; AST видит только настоящие импорты и обращения к атрибутам.
 
-Правило этапа 0: существующие нарушения перечислены в ``ALLOWED_LEGACY`` с
-пометкой этапа, на котором файл переедет. Список обязан **только сокращаться**:
-новый файл с WinAPI вне ``windows/`` валит тест сразу, а запись, которая
-больше не нужна, — тоже (иначе allowlist тихо гниёт).
+Правило: список ``ALLOWED_LEGACY`` обязан **только сокращаться**. Новый файл с
+WinAPI вне ``windows/`` валит тест сразу, а запись, которая больше не нужна, —
+тоже (иначе allowlist тихо гниёт). С этапа 1 список пуст: весь WinAPI уже в
+``platform_layer/windows/``.
 """
 
 from __future__ import annotations
@@ -48,17 +48,10 @@ FORBIDDEN_ATTRS = ("ctypes.windll", "os.startfile")
 #: Служебные каталоги: сборка, зависимости, кэши.
 SKIP_DIRS = frozenset({"node_modules", "build", "dist", "__pycache__", ".git", "vendor", "outputs"})
 
-#: Нарушения, доставшиеся от Windows-версии. Каждое — с этапом, на котором
-#: файл переедет в ``platform_layer/windows/`` (см. PORTING.md).
-#: TODO(этап 1+): список сокращается по мере переноса и должен опустеть к этапу 7.
-ALLOWED_LEGACY = {
-    "actions/system.py": "win32gui, winreg, ctypes — окна и железо, этапы 5 и 7",
-    "launcher.py": "MessageBoxW для окна с ошибкой — этап 7",
-    "make_shortcut.py": "win32com для ярлыков — этап 2",
-    "pyatnitsa_core.py": "заголовок консоли через kernel32/win32api — этап 1",
-    "tts.py": "MCI и winsound — этап 6",
-    "vision.py": "winrt OCR — этап 3",
-}
+#: Нарушения, доставшиеся от Windows-версии. Пусто с этапа 1 — весь WinAPI
+#: перенесён в ``platform_layer/windows/``. Появившаяся здесь запись означает
+#: регресс: новый код с WinAPI в общей логике.
+ALLOWED_LEGACY: dict[str, str] = {}
 
 
 def _dotted(node: ast.AST) -> str:

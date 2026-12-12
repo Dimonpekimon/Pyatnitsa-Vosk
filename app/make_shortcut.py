@@ -18,6 +18,10 @@ Python и ``main.py``. Если лаунчера нет, ярлык запуск
 
 Тот же режим можно включить вручную: ``python main.py --background``.
 
+На Linux скрипт делает то же самое, но ярлык — это ``.desktop``-файл
+(``Terminal=false``), а копия интерпретатора не нужна. Формат файла и путь к
+рабочему столу выбирает платформенный слой, см. ``platform_layer``.
+
 Запуск::
 
     python make_shortcut.py                      # создать или обновить ярлык
@@ -44,22 +48,38 @@ LAUNCHER_MIN_BYTES = 1024 * 1024
 
 
 def desktop_dir() -> Path:
-    """Рабочий стол пользователя. Учитывает переезд папки в OneDrive."""
-    candidates = [
-        Path.home() / "Desktop",
-        Path.home() / "OneDrive" / "Desktop",
-        Path.home() / "Рабочий стол",
-    ]
-    for path in candidates:
-        if path.is_dir():
-            return path
-    return candidates[0]
+    """Рабочий стол пользователя — его знает платформенный слой.
+
+    Windows: ``Desktop``, в том числе переехавший в OneDrive. Linux:
+    ``$XDG_DESKTOP_DIR`` или ``~/Desktop``.
+    """
+    from platform_layer import get_platform
+
+    return get_platform().apps.desktop_dir()
 
 
 def pythonw() -> Path:
-    """pythonw.exe рядом с текущим интерпретатором — запуск без окна консоли."""
+    """Интерпретатор для запуска без окна консоли.
+
+    На Windows это ``pythonw.exe`` рядом с текущим интерпретатором; на Linux
+    консоли у ярлыка нет по построению (``Terminal=false``), поэтому берём
+    ``sys.executable`` как есть.
+    """
     candidate = Path(sys.executable).with_name("pythonw.exe")
     return candidate if candidate.exists() else Path(sys.executable)
+
+
+def is_windows() -> bool:
+    """Нужно ли готовить копию интерпретатора под именем «Пятница.exe»."""
+    from platform_layer import get_platform
+
+    return get_platform().name == "windows"
+
+
+def link_path(name: str) -> Path:
+    """Путь ярлыка: ``.lnk`` на Windows, ``.desktop`` на Linux."""
+    suffix = ".lnk" if is_windows() else ".desktop"
+    return desktop_dir() / f"{name}{suffix}"
 
 
 def launcher_exe() -> Path | None:
@@ -87,10 +107,16 @@ def pyatnitsa_exe() -> Path:
 
     Если скопировать не удалось (нет прав, занят файл) — возвращаем обычный
     ``pythonw.exe``: ярлык всё равно рабочий, просто имя процесса будет другим.
+
+    На Linux копия интерпретатора не нужна и вредна: там имя процесса в
+    списке задач берётся не из имени файла, а ``.desktop``-запись и так
+    называется «Пятница».
     """
     built = launcher_exe()
     if built is not None:
         return built
+    if not is_windows():
+        return pythonw()
 
     target = BASE_DIR / PYATNITSA_EXE_NAME
     source = pythonw()
@@ -104,14 +130,10 @@ def pyatnitsa_exe() -> Path:
 
 
 def create_shortcut(name: str, exe_copy: bool = True) -> int:
-    try:
-        import win32com.client  # pywin32
-    except ImportError:
-        print("Нужен pywin32: pip install pywin32")
-        return 1
+    from platform_layer import get_platform
 
     main_py = BASE_DIR / "main.py"
-    link = desktop_dir() / f"{name}.lnk"
+    link = link_path(name)
 
     # Лаунчер знает, что запускать, — аргументы ему не нужны.
     built = launcher_exe() if exe_copy else None
@@ -122,17 +144,10 @@ def create_shortcut(name: str, exe_copy: bool = True) -> int:
         target = pyatnitsa_exe() if exe_copy else pythonw()
         arguments = f'"{main_py}" --background'
 
-    try:
-        shell = win32com.client.Dispatch("WScript.Shell")
-        shortcut = shell.CreateShortcut(str(link))
-        shortcut.TargetPath = str(target)
-        shortcut.Arguments = arguments
-        shortcut.WorkingDirectory = str(BASE_DIR)
-        shortcut.Description = DESCRIPTION
-        shortcut.WindowStyle = 7          # свёрнуто (у pythonw окна нет вовсе)
-        shortcut.Save()
-    except Exception as exc:  # noqa: BLE001
-        print(f"Не удалось создать ярлык: {exc}")
+    if not get_platform().apps.create_shortcut(
+            link, target, arguments, BASE_DIR, DESCRIPTION):
+        print(f"Не удалось создать ярлык: {link}")
+        print("  подробности — в журнале сбоев (см. «Пятница, что не работает»).")
         return 1
 
     print(f"Ярлык создан: {link}")
@@ -147,7 +162,7 @@ def create_shortcut(name: str, exe_copy: bool = True) -> int:
 
 
 def remove_shortcut(name: str) -> int:
-    link = desktop_dir() / f"{name}.lnk"
+    link = link_path(name)
     removed = False
     if link.exists():
         link.unlink()
@@ -158,7 +173,7 @@ def remove_shortcut(name: str) -> int:
 
     # Копию интерпретатора убираем вместе с ярлыком — это её единственный смысл.
     exe = BASE_DIR / PYATNITSA_EXE_NAME
-    if exe.exists():
+    if is_windows() and exe.exists():
         try:
             exe.unlink()
             print(f"Копия интерпретатора удалена: {exe}")

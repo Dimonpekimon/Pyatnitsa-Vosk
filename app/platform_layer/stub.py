@@ -85,14 +85,30 @@ class StubApps(_Recorder):
         self._record("find_shortcut", name)
         return None
 
+    def desktop_dir(self) -> Path:
+        """Временная папка вместо рабочего стола: заглушка не пишет в дом."""
+        self._record("desktop_dir")
+        return Path(tempfile.gettempdir()) / "pyatnitsa-stub" / "Desktop"
+
+    def create_shortcut(self, link: Path, target: Path, arguments: str = "",
+                        working_dir: Path | None = None, description: str = "") -> bool:
+        """Делает вид, что ярлык создан."""
+        self._record("create_shortcut", link, target)
+        return True
+
 
 class StubMedia(_Recorder):
     """``Media`` без побочных эффектов: экран и звук не трогаются."""
 
-    def screenshot(self, prefix: str = "Screenshot") -> Path | None:
-        """Снимков не делает: None."""
-        self._record("screenshot", prefix)
-        return None
+    def can_grab(self) -> bool:
+        """Снимать нечем: False."""
+        self._record("can_grab")
+        return False
+
+    def grab(self, path: Path) -> bool:
+        """Снимков не делает: False."""
+        self._record("grab", path)
+        return False
 
     def media_key(self, vk_code: int) -> None:
         """Клавишу не нажимает."""
@@ -158,6 +174,10 @@ class StubNotify(_Recorder):
         self._record("notify", title, message)
         return True
 
+    def show_message(self, title: str, message: str, error: bool = False) -> None:
+        """Запоминает вызов, окно не открывает."""
+        self._record("show_message", title, message, error)
+
 
 class StubClipboard(_Recorder):
     """``Clipboard`` с настоящим буфером в памяти — удобно для тестов."""
@@ -210,6 +230,83 @@ class StubTtsPlayback(_Recorder):
         self._record("stop")
 
 
+class StubSystem(_Recorder):
+    """``System``: нули и пустые строки вместо чтения железа."""
+
+    def processor(self) -> str:
+        """Процессор не определён."""
+        self._record("processor")
+        return ""
+
+    def memory_usage(self) -> tuple[int, float, float]:
+        """Нули — «прочитать не удалось»."""
+        self._record("memory_usage")
+        return (0, 0.0, 0.0)
+
+    def cpu_load(self, sample: float = 0.15) -> int:
+        """-1 — «прочитать не удалось»."""
+        self._record("cpu_load", sample)
+        return -1
+
+    def uptime_seconds(self) -> int:
+        """0 — «прочитать не удалось»."""
+        self._record("uptime_seconds")
+        return 0
+
+    def running_processes(self) -> list[tuple[str, int, int]]:
+        """Пустой список."""
+        self._record("running_processes")
+        return []
+
+    def empty_trash(self) -> str:
+        """Корзины нет."""
+        self._record("empty_trash")
+        return "Заглушка: корзина."
+
+    def set_console_title(self, title: str) -> None:
+        """Заголовок не меняет."""
+        self._record("set_console_title", title)
+
+
+class StubWindowManager(_Recorder):
+    """``WindowManager``: окон не видит и не трогает."""
+
+    def handles(self) -> list[tuple[str, str]]:
+        """Окон нет."""
+        self._record("handles")
+        return []
+
+    def foreground_title(self) -> str:
+        """Активного окна нет."""
+        self._record("foreground_title")
+        return ""
+
+    def activate(self, handle: str) -> bool:
+        """Ничего не активирует."""
+        self._record("activate", handle)
+        return True
+
+    def close_active(self) -> bool:
+        """Ничего не закрывает."""
+        self._record("close_active")
+        return True
+
+    def minimize_active(self) -> bool:
+        """Ничего не сворачивает."""
+        self._record("minimize_active")
+        return True
+
+    def maximize_active(self) -> bool:
+        """Ничего не разворачивает."""
+        self._record("maximize_active")
+        return True
+
+    def show_desktop(self) -> str:
+        """Рабочий стол не трогает."""
+        self._record("show_desktop")
+        return "Заглушка: рабочий стол."
+
+
 def _default_dirs() -> AppDirs:
     """Каталоги во временной папке: заглушка не пишет в домашний каталог."""
     root = Path(tempfile.gettempdir()) / "pyatnitsa-stub"
@@ -228,4 +325,6 @@ def build_stub_platform(dirs: AppDirs | None = None) -> Platform:
         clipboard=StubClipboard(),
         ocr=StubOcr(),
         tts=StubTtsPlayback(),
+        system=StubSystem(),
+        window_manager=StubWindowManager(),
     )

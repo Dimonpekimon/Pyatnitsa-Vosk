@@ -55,9 +55,9 @@ pyperclip>=1.8
 ddgs>=9.0
 wikipedia>=1.4             # запасной источник, если DuckDuckGo не ответил
 
-# --- OCR экрана (встроенный движок Windows, русский поддерживается) ---
-# Пакеты winrt-* собираются только под Windows: на Linux их не установить.
-# Linux-OCR (tesseract) — этап 3, см. PORTING.md.
+# --- OCR экрана ---
+# Windows: встроенный движок Windows.Media.Ocr, русский поддерживается
+# системным языковым пакетом. Пакеты winrt-* собираются только под Windows.
 winrt-Windows.Media.Ocr ; sys_platform == "win32"
 winrt-Windows.Storage ; sys_platform == "win32"
 winrt-Windows.Storage.Streams ; sys_platform == "win32"
@@ -65,6 +65,12 @@ winrt-Windows.Graphics.Imaging ; sys_platform == "win32"
 winrt-Windows.Globalization ; sys_platform == "win32"
 winrt-Windows.Foundation ; sys_platform == "win32"
 winrt-Windows.Foundation.Collections ; sys_platform == "win32"
+# Linux: встроенного OCR нет, поэтому pytesseract — основной движок, а не
+# запасной. Нужен ещё системный tesseract с русским языком:
+#   Arch:         sudo pacman -S tesseract tesseract-data-rus
+#   Debian/Ubuntu: sudo apt install tesseract-ocr tesseract-ocr-rus
+# На Windows строка пропускается: там движок системы, и поведение не меняется.
+pytesseract>=0.3.10 ; sys_platform != "win32"
 
 # --- Опционально ---
 python-telegram-bot>=21.0     # управление Пятницаом с телефона

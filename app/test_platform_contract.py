@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Контракт платформенного слоя: выбор ОС, заглушки Linux и рабочая заглушка.
+"""Контракт платформенного слоя: выбор ОС, Linux-реализация и заглушка.
 
-Проверяется три вещи, на которых держится этап 0:
+Проверяется три вещи:
 
 * ``get_platform()`` выбирает реализацию по ``sys.platform`` и делает это один
   раз за процесс;
-* Linux-заглушки не «молчат», а падают с понятным сообщением;
+* Linux-реализация собирается на любой ОС и отвечает по контракту — на Windows
+  её команды просто не находятся, и адаптер честно об этом говорит;
 * ``stub`` — рабочая реализация: её можно использовать в тестах, ничего не
   трогая в системе.
 """
@@ -24,6 +25,20 @@ from platform_layer import base, stub
 from platform_layer.paths import AppDirs
 
 APP_DIR = Path(__file__).resolve().parent
+
+#: Все группы контракта: имя поля в ``Platform`` -> протокол.
+GROUPS = {
+    "paths": base.Paths,
+    "apps": base.Apps,
+    "media": base.Media,
+    "power": base.Power,
+    "notify": base.Notify,
+    "clipboard": base.Clipboard,
+    "ocr": base.Ocr,
+    "tts": base.TtsPlayback,
+    "system": base.System,
+    "window_manager": base.WindowManager,
+}
 
 
 def _expected_platform_name() -> str:
@@ -56,17 +71,7 @@ class CurrentPlatformTests(unittest.TestCase):
 
     def test_every_group_satisfies_its_contract(self):
         platform = platform_layer.get_platform()
-        groups = {
-            "paths": base.Paths,
-            "apps": base.Apps,
-            "media": base.Media,
-            "power": base.Power,
-            "notify": base.Notify,
-            "clipboard": base.Clipboard,
-            "ocr": base.Ocr,
-            "tts": base.TtsPlayback,
-        }
-        for name, contract in groups.items():
+        for name, contract in GROUPS.items():
             with self.subTest(group=name):
                 self.assertIsInstance(getattr(platform, name), contract)
 
@@ -90,56 +95,70 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(platform.name, "stub")
 
 
-class LinuxStubTests(unittest.TestCase):
-    """Каждый метод Linux-заглушки обязан явно сказать, что не реализован."""
+class LinuxPlatformTests(unittest.TestCase):
+    """Linux-реализация собирается и отвечает по контракту.
 
-    #: (группа, метод, аргументы) — по одному вызову на каждый метод контракта.
-    CALLS = (
-        ("apps", "launch", ("xdg-open", ["https://example.com"])),
-        ("apps", "open_path", (Path("/tmp/file.txt"), "файл")),
-        ("apps", "open_url", ("https://example.com",)),
-        ("apps", "open_app", ("telegram",)),
-        ("apps", "open_terminal", ()),
-        ("apps", "open_settings", ("звук",)),
-        ("apps", "open_common_folder", ("загрузки",)),
-        ("apps", "find_shortcut", ("telegram",)),
-        ("media", "screenshot", ()),
-        ("media", "media_key", (0xB3,)),
-        ("media", "volume", ("up",)),
-        ("media", "brightness", ("down",)),
-        ("power", "lock_screen", ()),
-        ("power", "shutdown", ()),
-        ("power", "reboot", ()),
-        ("power", "cancel_shutdown", ()),
-        ("power", "sleep_mode", ()),
-        ("power", "monitor_off", ()),
-        ("power", "battery", ()),
-        ("notify", "notify", ("Заголовок", "Текст")),
-        ("clipboard", "get", ()),
-        ("clipboard", "set", ("текст",)),
-        ("clipboard", "raw", ()),
-        ("ocr", "recognize", (Path("/tmp/screen.png"),)),
-        ("tts", "play", (Path("/tmp/voice.wav"),)),
-        ("tts", "stop", ()),
-    )
+    Тесты идут на любой ОС: ни один вызов не должен требовать настоящего Linux,
+    иначе ubuntu-job проверял бы не то, что нужно. Проверяем то, что от ОС не
+    зависит — состав групп и «нет инструмента — есть внятный ответ».
+    """
 
     def setUp(self):
         with mock.patch("sys.platform", "linux"):
             self.platform = platform_layer._build_platform()
 
-    def test_paths_are_real_not_stub(self):
-        """Пути — единственная группа, которая на Linux работает по-настоящему."""
+    def test_paths_follow_xdg(self):
+        """Пути — не заглушка: XDG работает на любом дистрибутиве."""
         self.assertTrue(str(self.platform.paths.data_dir()).endswith("pyatnitsa"))
 
-    def test_every_method_raises_with_clear_message(self):
-        for group, method, args in self.CALLS:
-            with self.subTest(group=group, method=method):
-                target = getattr(getattr(self.platform, group), method)
-                with self.assertRaises(NotImplementedError) as caught:
-                    target(*args)
-                message = str(caught.exception)
-                self.assertIn("Linux", message)
-                self.assertIn("PORTING.md", message)
+    def test_all_groups_satisfy_contract(self):
+        for name, contract in GROUPS.items():
+            with self.subTest(group=name):
+                self.assertIsInstance(getattr(self.platform, name), contract)
+
+    def test_no_group_is_a_stub_anymore(self):
+        """Регресс-защита: NotImplementedError из Linux-групп больше не летит.
+
+        Этап 0 отдавал заглушки, которые падали с «пока не реализовано». Если
+        такое исключение вернётся, пользователь услышит его посреди разговора,
+        поэтому вызываем самые «системные» методы и ждём ответ, а не падение.
+        Значение не проверяем: на Windows команд просто нет, и адаптер честно
+        отвечает «не удалось» — это правильный ответ, а не сбой.
+        """
+        calls = (
+            (self.platform.media, "can_grab", ()),
+            (self.platform.power, "battery", ()),
+            (self.platform.clipboard, "raw", ()),
+            (self.platform.system, "processor", ()),
+            (self.platform.system, "memory_usage", ()),
+            (self.platform.system, "uptime_seconds", ()),
+            (self.platform.window_manager, "handles", ()),
+            (self.platform.window_manager, "foreground_title", ()),
+            (self.platform.ocr, "recognize", (Path("/tmp/none.png"),)),
+        )
+        for group, method, args in calls:
+            with self.subTest(group=type(group).__name__, method=method):
+                getattr(group, method)(*args)  # падение — уже провал подтеста
+
+    def test_missing_tools_give_a_phrase_not_a_crash(self):
+        """Нет pactl/brightnessctl — ответ для голоса, а не исключение."""
+        volume = self.platform.media.volume("up")
+        self.assertIsInstance(volume, str)
+        self.assertTrue(volume)
+
+    def test_desktop_shortcut_is_a_desktop_file(self):
+        """Ярлык на Linux — .desktop-файл; это чистая запись файла, без ОС."""
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "Пятница.desktop"
+            ok = self.platform.apps.create_shortcut(
+                link, Path("/usr/bin/python3"), "main.py --background",
+                Path(tmp), "Пятница — голосовой ассистент",
+            )
+            self.assertTrue(ok)
+            body = link.read_text(encoding="utf-8")
+        self.assertIn("[Desktop Entry]", body)
+        self.assertIn("Exec=/usr/bin/python3 main.py --background", body)
+        self.assertIn("Terminal=false", body)
 
 
 class StubPlatformTests(unittest.TestCase):
@@ -176,13 +195,14 @@ class StubPlatformTests(unittest.TestCase):
         self.assertTrue(self.platform.power.called("shutdown"))
 
     def test_screenshot_and_ocr_are_empty(self):
-        self.assertIsNone(self.platform.media.screenshot())
+        self.assertFalse(self.platform.media.can_grab())
+        self.assertFalse(self.platform.media.grab(Path("/tmp/x.png")))
         self.assertEqual(self.platform.ocr.recognize(Path("/tmp/x.png")), "")
 
     def test_satisfies_contracts(self):
-        self.assertIsInstance(self.platform.apps, base.Apps)
-        self.assertIsInstance(self.platform.clipboard, base.Clipboard)
-        self.assertIsInstance(self.platform.tts, base.TtsPlayback)
+        for name, contract in GROUPS.items():
+            with self.subTest(group=name):
+                self.assertIsInstance(getattr(self.platform, name), contract)
 
 
 class ImportIsolationTests(unittest.TestCase):

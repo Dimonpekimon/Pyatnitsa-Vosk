@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Счётчик сбоев приложения — для windows-адаптеров.
+"""Счётчик сбоев: реэкспорт общей реализации.
 
-``actions.failures`` зависит только от ``utils``, но и тот тянет ``config``,
-который при импорте читает настройки и создаёт папки. Поэтому адаптеры
-импортируют счётчик лениво — как и остальные модули приложения.
+Файл остался ради совместимости импортов внутри ``windows/``: сама
+реализация теперь одна на все платформы — ``platform_layer/_failures.py``.
 """
 
 from __future__ import annotations
 
+from .._failures import note_failure
 
-def note_failure(place: str, message: str) -> None:
-    """Учитывает сбой в общем счётчике (``status()`` покажет его в отчёте)."""
-    from actions.failures import note
-
-    note(place, message)
+__all__ = ["note_failure"]

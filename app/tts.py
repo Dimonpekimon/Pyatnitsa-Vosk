@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import hashlib
 import queue
 import threading
@@ -34,6 +33,8 @@ import config
 import tone
 import voices
 from events import emit_level, emit_message, emit_state
+from platform_layer import get_platform
+from platform_layer.base import SpeechCancelled as _SpeechCancelled
 from utils import in_quiet_hours, log
 
 try:
@@ -55,12 +56,10 @@ except ImportError:
     HAS_AV = False
 
 
-class _SpeechCancelled(Exception):
-    """Фраза отменена (``stop``): движок прекращает работу без проигрывания.
-
-    Это не ошибка — исключение поднимается наверх и говорит ``_speak`` «не
-    пробуй следующий движок»: отменённую фразу не должен озвучить резерв.
-    """
+#: Отмена фразы — общее исключение платформенного слоя: его же поднимает
+#: запасной вывод звука (MCI в Windows, paplay в Linux).
+#: Это не ошибка — исключение поднимается наверх и говорит ``_speak`` «не
+#: пробуй следующий движок»: отменённую фразу не должен озвучить резерв.
 
 
 # =====================================================================
@@ -122,47 +121,12 @@ def _decode_wav_native(path: Path):
     return audio, rate
 
 
-def _play_with_mci(path: Path, cancel: threading.Event | None = None) -> None:
-    """Проигрывает файл средствами Windows (MCI). Работает без зависимостей.
-
-    Раньше здесь стоял ``play ... wait``: вызов блокировал поток и его нельзя
-    было прервать. Теперь играем асинхронно и опрашиваем ``status mode``, чтобы
-    отмена доходила и до этого пути.
-    """
-    winmm = ctypes.windll.winmm
-    alias = _MCI_ALIAS
-    winmm.mciSendStringW(f"close {alias}", None, 0, None)
-
-    def send(cmd: str) -> int:
-        return winmm.mciSendStringW(cmd, None, 0, None)
-
-    err = send(f'open "{path}" alias {alias}')
-    if err:
-        err = send(f'open "{path}" type mpegvideo alias {alias}')
-    if err:
-        raise RuntimeError(f"MCI не смог открыть файл (код {err})")
-    try:
-        err = send(f"play {alias}")
-        if err:
-            raise RuntimeError(f"MCI не смог воспроизвести (код {err})")
-        mode = ctypes.create_unicode_buffer(64)
-        while True:
-            if cancel is not None and cancel.is_set():
-                send(f"stop {alias}")
-                raise _SpeechCancelled
-            winmm.mciSendStringW(f"status {alias} mode", mode, 64, None)
-            if mode.value.strip().lower() not in ("playing", "seeking"):
-                break
-            time.sleep(0.05)
-    finally:
-        send(f"close {alias}")
-
-
 def stop_playback() -> None:
-    """Немедленно глушит любой активный вывод звука (sounddevice/MCI/winsound).
+    """Немедленно глушит любой активный вывод звука.
 
     Вызывается из ``Speaker.stop()`` (то есть из чужого потока), поэтому не
     трогает COM/SAPI — тот останавливает сам себя в своём рабочем потоке.
+    Запасной вывод звука глушит платформа: MCI в Windows, paplay в Linux.
     """
     if HAS_SD:
         try:
@@ -170,12 +134,7 @@ def stop_playback() -> None:
         except Exception:  # noqa: BLE001
             pass
     try:
-        ctypes.windll.winmm.mciSendStringW(f"stop {_MCI_ALIAS}", None, 0, None)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import winsound
-        winsound.PlaySound(None, 0)  # None глушит текущий поток звука
+        get_platform().tts.stop()
     except Exception:  # noqa: BLE001
         pass
 
@@ -270,22 +229,15 @@ def play_audio_file(path: Path, on_level=None,
             errors.append(f"pyav: {exc}")
     if cancelled():
         raise _SpeechCancelled
-    if path.suffix.lower() == ".wav":
-        try:
-            import winsound
-            winsound.PlaySound(str(path), winsound.SND_FILENAME)
-            return
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"winsound: {exc}")
-    if cancelled():
-        raise _SpeechCancelled
+    # Запасной путь: системный вывод звука — MCI/winsound в Windows,
+    # paplay/aplay в Linux. Он же умеет WAV, если sounddevice не поднялся.
     try:
-        _play_with_mci(path, cancel)
+        get_platform().tts.play(Path(path), on_level, cancel)
         return
     except _SpeechCancelled:
         raise
     except Exception as exc:  # noqa: BLE001
-        errors.append(f"mci: {exc}")
+        errors.append(f"платформа: {exc}")
     raise RuntimeError("не удалось воспроизвести звук (" + "; ".join(errors) + ")")
 
 

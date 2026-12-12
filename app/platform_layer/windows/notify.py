@@ -6,9 +6,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import subprocess
 
 from ._failures import note_failure as _fail
+
+#: Иконки MessageBoxW: ошибка и просто сообщение.
+MB_ICONERROR = 0x10
+MB_ICONINFORMATION = 0x40
 
 
 def _ps_escape(text: str) -> str:
@@ -40,3 +45,11 @@ class WindowsNotify:
         except Exception as exc:  # noqa: BLE001
             _fail("уведомление", f"Не удалось показать уведомление: {exc}")
             return False
+
+    def show_message(self, title: str, message: str, error: bool = False) -> None:
+        """Модальное окно: из Проводника консоли нет, иначе ошибка не видна."""
+        flags = MB_ICONERROR if error else MB_ICONINFORMATION
+        try:
+            ctypes.windll.user32.MessageBoxW(None, message, title, flags)
+        except Exception:  # noqa: BLE001
+            print(f"{title}: {message}")

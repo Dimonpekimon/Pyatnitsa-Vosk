@@ -445,6 +445,10 @@ class ToneCacheTests(unittest.TestCase):
         self.assertTrue(again.exists(), "при том же профиле кэш не трогаем")
 
     def test_profile_change_clears_again(self):
+        # Начальный профиль задаём явно. Раньше тест полагался на активный
+        # голос из настроек, а у некоторых голосов каталога профиль — «off»:
+        # тогда «смена» на off ничего не меняла и подпись кэша совпадала.
+        config.PIPER_TONE = "confident"
         self._make("a.wav")
         tts.ensure_tone_cache(self.directory)
         config.PIPER_TONE = "off"

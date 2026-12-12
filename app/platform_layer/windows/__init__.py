@@ -5,10 +5,10 @@
 ``winreg``, ``pycaw``, ``comtypes``, ``winrt``, ``os.startfile``. Общая логика
 их не знает — это проверяет ``test_platform_guard``.
 
-Адаптеры — тонкие: каждый метод зовёт уже существующую функцию из
-``actions/*.py``, ``tts.py`` или ``vision.py``. Импорт этих модулей идёт
-внутри методов, потому что ``config`` при импорте читает настройки и создаёт
-папки: платформенный слой не должен делать это сам по себе.
+Адаптеры повторяют прежний код Windows-версии: те же команды, те же тексты
+ответов. Импорт ``config``, ``actions`` и ``utils`` идёт внутри методов,
+потому что ``config`` при импорте читает настройки и создаёт папки:
+платформенный слой не должен делать это сам по себе.
 """
 
 from __future__ import annotations
@@ -21,7 +21,9 @@ from .media import WindowsMedia
 from .notify import WindowsNotify
 from .ocr import WindowsOcr
 from .power import WindowsPower
+from .system import WindowsSystem
 from .tts_playback import WindowsTtsPlayback
+from .window_manager import WindowsWindowManager
 
 __all__ = ["build_platform"]
 
@@ -38,4 +40,6 @@ def build_platform() -> Platform:
         clipboard=WindowsClipboard(),
         ocr=WindowsOcr(),
         tts=WindowsTtsPlayback(),
+        system=WindowsSystem(),
+        window_manager=WindowsWindowManager(),
     )

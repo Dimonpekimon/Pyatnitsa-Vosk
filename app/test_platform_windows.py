@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +22,7 @@ from platform_layer.windows import apps as windows_apps
 from platform_layer.windows import media as windows_media
 from platform_layer.windows import notify as windows_notify
 from platform_layer.windows import power as windows_power
+from platform_layer.windows import system as windows_system
 
 
 def _fake_windll(**libraries) -> mock.MagicMock:
@@ -113,7 +116,7 @@ class _FakeVolume:
 
 
 class MediaTests(unittest.TestCase):
-    """Звук и медиа-клавиши."""
+    """Звук, яркость, экран и медиа-клавиши."""
 
     def setUp(self):
         self.media = windows_media.WindowsMedia()
@@ -122,6 +125,12 @@ class MediaTests(unittest.TestCase):
                                     return_value=self.volume)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Возможности задаём сами: на Linux-раннере pycaw и Pillow нет, а
+        # тест про перенос кода, а не про состав пакетов на машине.
+        self.features = {"pycaw": True, "PIL": True, "screen_brightness_control": True}
+        features_patcher = mock.patch("config.FEATURES", self.features)
+        features_patcher.start()
+        self.addCleanup(features_patcher.stop)
 
     def test_up_raises_by_step(self):
         self.assertIn("60 процентов", self.media.volume("up", 0.1))
@@ -147,12 +156,45 @@ class MediaTests(unittest.TestCase):
         self.media.volume("up")
         self.assertFalse(self.volume.muted)
 
+    def test_volume_without_pycaw_explains_what_to_install(self):
+        """Нет pycaw — фраза про установку, а не «не удалось изменить»."""
+        self.features["pycaw"] = False
+        self.assertIn("pip install pycaw", self.media.volume("up"))
+
+    def test_brightness_without_package_explains_what_to_install(self):
+        self.features["screen_brightness_control"] = False
+        self.assertIn("pip install screen-brightness-control",
+                      self.media.brightness("up"))
+
     def test_media_key_presses_and_releases(self):
         user32 = mock.MagicMock()
         with mock.patch("ctypes.windll", _fake_windll(user32=user32), create=True):
             self.media.media_key(0xB3)
         flags = [call.args[2] for call in user32.keybd_event.call_args_list]
         self.assertEqual(flags, [0, 2])
+
+    def test_can_grab_follows_pillow(self):
+        """Без Pillow снимать нечем — общая логика это увидит до захвата."""
+        self.features["PIL"] = False
+        self.assertFalse(self.media.can_grab())
+        self.features["PIL"] = True
+        self.assertTrue(self.media.can_grab())
+
+    def test_grab_saves_image(self):
+        """Захват идёт через ``ImageGrab`` и сохраняет файл."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shot.png"
+            fake_image = mock.MagicMock()
+            with mock.patch("PIL.ImageGrab.grab", return_value=fake_image) as grab:
+                self.assertTrue(self.media.grab(path))
+            grab.assert_called_once_with(all_screens=True)
+            fake_image.save.assert_called_once_with(path)
+
+    def test_grab_failure_is_reported(self):
+        with mock.patch("PIL.ImageGrab.grab", side_effect=OSError("экран занят")):
+            with mock.patch.object(windows_media, "_fail") as fail:
+                self.assertFalse(self.media.grab(Path("C:/tmp/shot.png")))
+        fail.assert_called_once()
 
 
 class NotifyTests(unittest.TestCase):
@@ -165,6 +207,23 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(command[0], "powershell")
         self.assertIn("ShowBalloonTip", command[-1])
         self.assertIn("Заголовок", command[-1])
+
+    def test_show_message_uses_messagebox(self):
+        """Лаунчеру нужно модальное окно: ``MessageBoxW`` с нужным значком."""
+        user32 = mock.MagicMock()
+        with mock.patch("ctypes.windll", _fake_windll(user32=user32), create=True):
+            windows_notify.WindowsNotify().show_message("Пятница", "не запустилось", error=True)
+        args = user32.MessageBoxW.call_args.args
+        self.assertEqual(args[0], None)
+        self.assertEqual(args[1], "не запустилось")
+        self.assertEqual(args[2], "Пятница")
+        self.assertEqual(args[3], 0x10)          # MB_ICONERROR
+
+    def test_show_message_info_icon(self):
+        user32 = mock.MagicMock()
+        with mock.patch("ctypes.windll", _fake_windll(user32=user32), create=True):
+            windows_notify.WindowsNotify().show_message("Пятница", "готово", error=False)
+        self.assertEqual(user32.MessageBoxW.call_args.args[3], 0x40)   # MB_ICONINFORMATION
 
 
 class AppsTests(unittest.TestCase):
@@ -192,6 +251,115 @@ class AppsTests(unittest.TestCase):
         with mock.patch("os.startfile", create=True) as startfile:
             self.assertTrue(windows_apps.WindowsApps().open_uri("tg://"))
         startfile.assert_called_once_with("tg://")
+
+    def test_desktop_dir_is_the_desktop(self):
+        """Ярлык кладётся на рабочий стол, а не в домашний каталог."""
+        self.assertEqual(windows_apps.WindowsApps().desktop_dir().name, "Desktop")
+
+    def test_open_settings_picks_the_page_by_russian_word(self):
+        """«блютуз» открывает раздел Bluetooth, а не корень настроек."""
+        with mock.patch.object(windows_apps.WindowsApps, "open_uri",
+                               return_value=True) as open_uri:
+            answer = windows_apps.WindowsApps().open_settings("включи блютуз")
+        self.assertEqual(open_uri.call_args.args[0], "ms-settings:bluetooth")
+        self.assertEqual(answer, "Открываю настройки Bluetooth.")
+
+    def test_open_settings_falls_back_to_root(self):
+        with mock.patch.object(windows_apps.WindowsApps, "open_uri",
+                               return_value=True) as open_uri:
+            answer = windows_apps.WindowsApps().open_settings("")
+        self.assertEqual(open_uri.call_args.args[0], "ms-settings:")
+        self.assertEqual(answer, "Открываю параметры Windows.")
+
+    def test_open_settings_reports_failure(self):
+        with mock.patch.object(windows_apps.WindowsApps, "open_uri", return_value=False):
+            self.assertEqual(windows_apps.WindowsApps().open_settings("звук"),
+                             "Не удалось открыть настройки, сэр.")
+
+    def test_open_common_folder_opens_downloads(self):
+        with mock.patch.object(windows_apps.WindowsApps, "open_uri",
+                               return_value=True) as open_uri:
+            answer = windows_apps.WindowsApps().open_common_folder("открой загрузки")
+        self.assertEqual(open_uri.call_args.args[0], str(Path.home() / "Downloads"))
+        self.assertEqual(answer, "Открываю папку «Загрузки».")
+
+    def test_open_common_folder_asks_which_one(self):
+        answer = windows_apps.WindowsApps().open_common_folder("абракадабра")
+        self.assertIn("Какую папку открыть", answer)
+
+    def test_create_shortcut_fills_lnk_fields(self):
+        """Ярлык — .lnk через ``WScript.Shell``: те же поля, что были в скрипте."""
+        link = Path("C:/tmp/Пятница.lnk")
+        target = Path("C:/tmp/Пятница.exe")
+        fake_shortcut = mock.MagicMock()
+        fake_shell = mock.MagicMock()
+        fake_shell.CreateShortcut.return_value = fake_shortcut
+        fake_client = mock.MagicMock()
+        fake_client.Dispatch.return_value = fake_shell
+        # Пакет и подмодуль — один и тот же макет: `import win32com.client`
+        # отдаёт атрибут родителя, а не запись из sys.modules.
+        fake_package = mock.MagicMock()
+        fake_package.client = fake_client
+        modules = {"win32com": fake_package, "win32com.client": fake_client}
+
+        with mock.patch.dict(sys.modules, modules):
+            ok = windows_apps.WindowsApps().create_shortcut(
+                link, target, "main.py --background", Path("C:/tmp"), "Пятница",
+            )
+
+        self.assertTrue(ok)
+        fake_shell.CreateShortcut.assert_called_once_with(str(link))
+        self.assertEqual(fake_shortcut.TargetPath, str(target))
+        self.assertEqual(fake_shortcut.Arguments, "main.py --background")
+        self.assertEqual(fake_shortcut.WorkingDirectory, str(Path("C:/tmp")))
+        self.assertEqual(fake_shortcut.WindowStyle, 7)
+        fake_shortcut.Save.assert_called_once_with()
+
+    def test_create_shortcut_without_pywin32(self):
+        """Нет pywin32 — честный отказ и запись в журнал сбоев, а не падение."""
+        with mock.patch.dict(sys.modules, {"win32com": None, "win32com.client": None}):
+            with mock.patch.object(windows_apps, "_fail") as fail:
+                ok = windows_apps.WindowsApps().create_shortcut(
+                    Path("C:/tmp/x.lnk"), Path("C:/tmp/x.exe"),
+                )
+        self.assertFalse(ok)
+        fail.assert_called_once()
+
+
+class SystemTests(unittest.TestCase):
+    """Железо, процессы и заголовок консоли."""
+
+    def setUp(self):
+        self.system = windows_system.WindowsSystem()
+
+    def test_set_console_title_calls_kernel32(self):
+        kernel32 = mock.MagicMock()
+        with mock.patch("ctypes.windll", _fake_windll(kernel32=kernel32), create=True):
+            self.system.set_console_title("Пятница")
+        kernel32.SetConsoleTitleW.assert_called_once_with("Пятница")
+
+    def test_set_console_title_never_raises(self):
+        """Заголовок — косметика: его отсутствие не должно ломать запуск."""
+        with mock.patch("ctypes.windll", side_effect=OSError("нет windll"), create=True):
+            self.system.set_console_title("Пятница")   # не должно бросить
+
+    def test_running_processes_parses_tasklist(self):
+        """Разбор ``tasklist`` остаётся общим: адаптер только зовёт его."""
+        fake = mock.MagicMock()
+        fake.stdout = b'"chrome.exe","1234","Console","1","12 345 \xca\xc2"\r\n'
+        with mock.patch.object(windows_system.subprocess, "run", return_value=fake), \
+                mock.patch.object(windows_system.WindowsSystem, "_oem_encoding",
+                                  return_value="cp866"):
+            processes = self.system.running_processes()
+        self.assertEqual(processes, [("chrome.exe", 1, 12345)])
+
+    def test_uptime_uses_64_bit_counter(self):
+        """``GetTickCount64`` без restype обнулялся бы через 24,9 суток."""
+        func = mock.MagicMock(return_value=3_600_000)
+        kernel32 = mock.MagicMock(GetTickCount64=func)
+        with mock.patch("ctypes.windll", _fake_windll(kernel32=kernel32), create=True):
+            self.assertEqual(self.system.uptime_seconds(), 3600)
+        self.assertIs(func.restype, windows_system.ctypes.c_ulonglong)
 
 
 if __name__ == "__main__":

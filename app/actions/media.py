@@ -18,7 +18,7 @@ from platform_layer import get_platform
 from utils import normalize_text, stem_ru
 
 from .failures import note as _fail
-from .platform_bridge import platform_flag
+from .platform_bridge import platform_call, platform_flag
 
 #: Строка заметки: «[2026-11-12 10:00] текст». Заметки пишутся локальным
 #: временем строкой, поэтому в datetime их не переводим — только показываем.
@@ -37,7 +37,7 @@ _NOTE_QUERY_STOPWORDS = {
 # =====================================================================
 #  СНИМОК ЭКРАНА
 # =====================================================================
-#: Сколько ждём захват экрана. ``ImageGrab`` блокируется, когда рабочий стол
+#: Сколько ждём захват экрана. Захват блокируется, когда рабочий стол
 #: занят полноэкранной игрой или защищённой поверхностью, а снимок выполняется
 #: под общей блокировкой команд: зависший захват останавливал и остальные
 #: команды, включая «пока». Снаружи это выглядело как «ассистент умер».
@@ -53,14 +53,17 @@ class MediaMixin:
     def screenshot(self, prefix: str = "Screenshot") -> Path | None:
         """Снимок всех экранов в файл. None — снять не удалось.
 
-        Захват выполняется в отдельном потоке с ожиданием: ``ImageGrab``
-        блокируется, когда рабочий стол занят полноэкранной игрой или
-        защищённой поверхностью, а команда при этом держит общую блокировку.
-        Зависший захват останавливал вообще всё — включая «пока»: снаружи это
+        Захват выполняется в отдельном потоке с ожиданием: он блокируется,
+        когда рабочий стол занят полноэкранной игрой или защищённой
+        поверхностью, а команда при этом держит общую блокировку. Зависший
+        захват останавливал вообще всё — включая «пока»: снаружи это
         выглядело как «Пятница умерла». Лучше честно не снять снимок, чем
         заморозить ассистента.
+
+        Чем снимать — решает платформа: на Windows это ``ImageGrab``, на
+        Linux — grim/scrot/gnome-screenshot (см. ``platform_layer``).
         """
-        if not config.FEATURES["PIL"]:
+        if not get_platform().media.can_grab():
             return None
         # Таймаут и логгер берём из пакета, а не из этого модуля: тест
         # подменяет их через patch.object(actions, ...), и значение должно
@@ -98,34 +101,17 @@ class MediaMixin:
     @staticmethod
     def _grab_screen(path: Path) -> None:
         """Собственно захват экрана. Отдельным методом — чтобы подменять в тестах."""
-        from PIL import ImageGrab
-
-        ImageGrab.grab(all_screens=True).save(path)
+        if not get_platform().media.grab(path):
+            raise OSError("платформа не смогла снять экран")
 
     # ---------------- БУФЕР ОБМЕНА ----------------
+    # Реализация — в платформенном слое: на Windows это pyperclip, на Linux
+    # wl-copy/xclip/xsel (pyperclip там требует их же, но не умеет Wayland).
     def clipboard_get(self) -> str:
-        if not config.FEATURES["pyperclip"]:
-            return "Установите pyperclip: pip install pyperclip"
-        try:
-            import pyperclip
-            content = (pyperclip.paste() or "").strip()
-            if not content:
-                return "Буфер обмена пуст."
-            return f"В буфере обмена: {content[:300]}"
-        except Exception as exc:  # noqa: BLE001
-            _fail("буфер обмена", f"Ошибка чтения буфера: {exc}")
-            return "Не удалось прочитать буфер обмена."
+        return platform_call(get_platform().clipboard.get)
 
     def clipboard_set(self, text: str) -> str:
-        if not config.FEATURES["pyperclip"]:
-            return "Установите pyperclip: pip install pyperclip"
-        try:
-            import pyperclip
-            pyperclip.copy(text)
-            return "Скопировал в буфер обмена."
-        except Exception as exc:  # noqa: BLE001
-            _fail("буфер обмена", f"Ошибка записи буфера: {exc}")
-            return "Не удалось записать в буфер обмена."
+        return platform_call(get_platform().clipboard.set, text)
 
     def clipboard_raw(self) -> str:
         """Содержимое буфера как есть — без «В буфере обмена:» и обрезки.
@@ -133,14 +119,7 @@ class MediaMixin:
         Нужно отправке в Telegram: там важен исходный текст, а не ответ
         ассистента. Пустая строка — буфер пуст или недоступен.
         """
-        if not config.FEATURES["pyperclip"]:
-            return ""
-        try:
-            import pyperclip
-            return (pyperclip.paste() or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            _fail("буфер обмена", f"Ошибка чтения буфера: {exc}")
-            return ""
+        return platform_call(get_platform().clipboard.raw)
 
     # ---------------- ЗАМЕТКИ ----------------
     @staticmethod

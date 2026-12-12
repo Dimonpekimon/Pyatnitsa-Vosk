@@ -15,19 +15,17 @@ windows-latest, и только потом переводится на Linux п�
 
 | Этап | Модуль | Контракт | Windows | Linux | Тесты | Статус |
 |---|---|---|---|---|---|---|
-| 0. Фундамент | `app/platform_layer/` (`base`, `paths`, `windows/`, `linux/`, `stub`), `requirements.txt`, `ci.yml` | `Paths`, `Apps`, `Media`, `Power`, `Notify`, `Clipboard`, `Ocr`, `TtsPlayback` — по существующим операциям | адаптеры-делегаты в `Actions`/`tts`/`vision`; поведение не изменилось | пути XDG работают по-настоящему; остальные группы — заглушки `NotImplementedError` | `test_platform_paths`, `test_platform_contract`, `test_platform_guard` | закрыт: CI обеих ОС зелёный |
-| 1. Контракты и перенос WinAPI | `actions/system.py`, `actions/media.py`, `actions/apps.py`, `platform_layer/windows/` | `Power`, `Media.volume/media_key`, `Notify`, `Apps.open_path/open_uri` | питание, громкость, медиа-клавиши, уведомления, открытие файлов и URI — в адаптере; команды и ответы те же | те же группы — заглушки `NotImplementedError` | `test_platform_windows` (18 тестов), `test_power`, `test_screen_report` | в работе: перенесена половина; осталось — окна и железо, OCR, TTS, лаунчер, ярлыки |
-| 2. Ссылки, файлы, приложения, уведомления | `actions/apps.py`, `actions/system.py` (`notify`, `open_settings`), `make_shortcut.py` | `Apps`, `Notify` | `os.startfile`, меню «Пуск», PowerShell-уведомление — в адаптере | `xdg-open`, `.desktop`-файлы, `notify-send` через D-Bus | `test_platform_apps` (новый), guard | не начат |
-| 3. Буфер обмена, скриншоты, OCR | `actions/media.py`, `vision.py` | `Clipboard`, `Media.screenshot`, `Ocr` | `pyperclip`, `ImageGrab`, `winrt` OCR — в адаптере | `wl-clipboard`/`xclip`, `grim`/`import`, `tesseract` | `test_platform_clipboard`, `test_platform_ocr` (новые) | не начат |
-| 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` — в адаптере | `pactl`/`wpctl`, `brightnessctl`, `playerctl` | `test_platform_media` (новый) | не начат |
-| 5. Питание и сессия | `actions/system.py` | `Power` | `LockWorkStation`, `shutdown.exe`, `SetSuspendState`, `GetSystemPowerStatus` — в адаптере | `loginctl lock-session/suspend`, `systemctl poweroff`, `/sys/class/power_supply` | `test_platform_power` (новый) | не начат |
-| 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths` | MCI/`winsound` уезжают в адаптер; реестр → JSON | `sounddevice` + PipeWire/PulseAudio; JSON в `~/.config/pyatnitsa` | `test_tts`, `test_platform_settings` (новый) | не начат |
-| 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `setShape`, `MessageBoxW` — в адаптере | Electron без `setShape` (прозрачное окно), `.desktop`-автозапуск | ручная проверка + `test_launcher` | не начат |
+| 0. Фундамент | `app/platform_layer/` (`base`, `paths`, `windows/`, `linux/`, `stub`), `requirements.txt`, `ci.yml` | `Paths`, `Apps`, `Media`, `Power`, `Notify`, `Clipboard`, `Ocr`, `TtsPlayback` | адаптеры-делегаты в `Actions`/`tts`/`vision`; поведение не изменилось | пути XDG работают по-настоящему; остальные группы — заглушки `NotImplementedError` | `test_platform_paths`, `test_platform_contract`, `test_platform_guard` | закрыт: CI обеих ОС зелёный |
+| 1. Контракты и перенос WinAPI | `actions/*.py`, `tts.py`, `vision.py`, `launcher.py`, `make_shortcut.py`, `pyatnitsa_core.py`, `platform_layer/` | `System`, `WindowManager`, `Apps.create_shortcut/desktop_dir`, `Notify.show_message`, `Media.grab/can_grab`, общий `SpeechCancelled` | весь WinAPI — в `platform_layer/windows/`; поведение и тексты ответов те же | **все группы реализованы** через системные утилиты (см. таблицу ниже) | `test_platform_windows` (37), `test_platform_contract` + `test_platform_paths` + `test_platform_guard` (38), allowlist пуст | сделано, ждёт зелёного CI |
+| 2. Ссылки, файлы, приложения, уведомления | `actions/apps.py`, `actions/system.py`, `make_shortcut.py` | `Apps`, `Notify` | `os.startfile`, меню «Пуск», PowerShell-уведомление, `.lnk` через `WScript.Shell` | `xdg-open`, `.desktop`-файлы, `notify-send` + zenity/kdialog/yad | `test_platform_windows.AppsTests/NotifyTests`, `test_platform_contract.LinuxPlatformTests` | сделано вместе с этапом 1 |
+| 3. Буфер обмена, скриншоты, OCR | `actions/media.py`, `vision.py` | `Clipboard`, `Media.grab`, `Ocr` | `pyperclip`, `ImageGrab`, `Windows.Media.Ocr` | `wl-clipboard`/`xclip`/`xsel`, `grim`/`gnome-screenshot`/`spectacle`/`import`/`scrot`, `tesseract` | `test_platform_windows.MediaTests`, `test_platform_contract.LinuxPlatformTests` | сделано вместе с этапом 1 |
+| 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` | `pactl`, `playerctl`, `brightnessctl` | `test_platform_windows.MediaTests` | сделано вместе с этапом 1 |
+| 5. Питание и сессия | `actions/system.py` | `Power`, `System`, `WindowManager` | `LockWorkStation`, `shutdown.exe`, `SetSuspendState`, `GetSystemPowerStatus`, `/proc`-аналоги через WinAPI | `loginctl`, `systemctl`, `xset`/`swaymsg`, `/sys/class/power_supply`, `/proc`, `wmctrl`/`xdotool` | `test_platform_windows.PowerTests/SystemTests`, `test_platform_contract` | сделано вместе с этапом 1 |
+| 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths` | MCI/`winsound` — в адаптере (сделано) | `paplay`/`aplay`/`ffplay` (сделано) | `test_tts` | плейбек сделан; **настройки в XDG — не начаты** |
+| 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `setShape` — остаётся в Windows-коде | Electron без `setShape` (прозрачное окно), `.desktop`-автозапуск | ручная проверка + `test_launcher` | не начат |
 | 8. Упаковка | `build_exe.py`, `Pyatnitsa.iss`, новый `packaging/` | — | PyInstaller + Inno Setup, как сейчас | PyInstaller + AppImage (универсально), `.deb`, `tar.gz`, `PKGBUILD` для Arch | сборка в CI, smoke-запуск | не начат |
 
-## Этап 0: что сделано
-
-Пакет `app/platform_layer/`:
+## Пакет `app/platform_layer/`
 
 ```
 app/platform_layer/
@@ -35,22 +33,30 @@ app/platform_layer/
 ├── base.py              Protocol-контракты групп + Platform
 ├── paths.py             %APPDATA% / XDG, AppDirs с ensure_dirs()
 ├── stub.py              рабочая заглушка для тестов и незнакомых ОС
+├── _failures.py         счётчик сбоев: платформа не тянет actions при импорте
+├── _tesseract.py        общий запасной OCR через pytesseract
 ├── windows/
 │   ├── __init__.py      build_platform()
 │   ├── _actions.py      один общий экземпляр Actions
 │   ├── apps.py          launch, open_path, open_url, open_app, open_terminal,
-│   │                    open_settings, open_common_folder, find_shortcut
-│   ├── media.py         screenshot, media_key, volume, brightness
+│   │                    open_settings, open_common_folder, find_shortcut,
+│   │                    desktop_dir, create_shortcut
+│   ├── media.py         can_grab, grab, media_key, volume, brightness
 │   ├── power.py         lock_screen, shutdown, reboot, cancel_shutdown,
 │   │                    sleep_mode, monitor_off, battery
-│   ├── notify.py        notify
+│   ├── notify.py        notify, show_message
 │   ├── clipboard.py     get, set, raw
+│   ├── system.py        processor, memory_usage, cpu_load, uptime_seconds,
+│   │                    running_processes, empty_trash, set_console_title
+│   ├── window_manager.py handles, foreground_title, activate, close_active,
+│   │                    minimize_active, maximize_active, show_desktop
 │   ├── ocr.py           recognize (Windows.Media.Ocr)
-│   └── tts_playback.py  play, stop
+│   └── tts_playback.py  play, stop (MCI / winsound)
 └── linux/
     ├── __init__.py      build_platform()
-    ├── _stub.py         общая часть заглушек
-    └── apps.py, media.py, power.py, notify.py, clipboard.py, ocr.py, tts_playback.py
+    ├── _run.py          run(), spawn(), first_available()
+    └── apps.py, media.py, power.py, notify.py, clipboard.py, ocr.py,
+        system.py, window_manager.py, tts_playback.py
 ```
 
 Ключевые решения:
@@ -65,13 +71,15 @@ app/platform_layer/
   `vision`: импорт `config` читает настройки и создаёт папки, а платформенный
   слой не должен этого делать. Импорты — внутри методов адаптеров, это
   проверяет `test_platform_contract.ImportIsolationTests`.
-* **Адаптеры ничего не переписывают.** Каждый метод зовёт существующую функцию
-  (`Actions.open_path`, `tts.play_audio_file`, `Vision._ocr_windows`). Этап 0
-  не меняет поведение Windows-версии — это его главное требование.
-* **Заглушки Linux падают, а не молчат.** Молчаливый no-op опаснее ошибки:
-  ассистент ответил бы «готово», ничего не сделав.
+* **Один контракт — две реализации.** Windows-адаптер делает то же, что делал
+  код до порта (те же команды, те же тексты ответов). Linux-адаптер делает то
+  же самое системными утилитами. Общая логика про платформу не знает ничего,
+  кроме `get_platform().name` там, где формат файла правда разный.
+* **Молчаливый no-op опаснее ошибки.** Если инструмента нет, адаптер
+  возвращает готовую фразу для голоса («для звука нужен pactl») и пишет
+  причину в счётчик сбоев — а не делает вид, что всё сработало.
 * **Пути на Linux — не заглушка.** XDG — это переменные окружения, а не
-  системный API, поэтому этап 0 уже даёт Linux рабочие каталоги настроек и кэша.
+  системный API, поэтому Linux получает рабочие каталоги настроек и кэша.
 
 Пути:
 
@@ -85,61 +93,78 @@ app/platform_layer/
 (так требует спецификация XDG). Существующие пути в `config.py` пока **не**
 переключены: это этап 6, вместе с переносом настроек из реестра в JSON.
 
-Guard-тест `test_platform_guard` сканирует `app/` по AST и падает, если
-`ctypes.windll`, `win32gui`, `win32con`, `winreg`, `winrt`, `pycaw`, `comtypes`,
-`os.startfile` или `winsound` встречаются вне `app/platform_layer/windows/`.
-Строки и комментарии не считаются: в проекте много текста вида
-«pip install pywin32» и ключей `"winrt.windows.media.ocr"`.
+## Guard-тест
 
-Нарушения, доставшиеся от Windows-версии, перечислены в `ALLOWED_LEGACY`
-(`test_platform_guard.py`) с этапом переноса:
+`test_platform_guard` сканирует `app/` по AST и падает, если `ctypes.windll`,
+`win32gui`, `win32con`, `win32api`, `win32com`, `winreg`, `winrt`, `pycaw`,
+`comtypes`, `winsound` или `os.startfile` встречаются вне
+`app/platform_layer/windows/`. Строки и комментарии не считаются: в проекте
+много текста вида «pip install pywin32» и ключей `"winrt.windows.media.ocr"`.
 
-| Файл | Что нарушает | Уедет на этапе |
+`ALLOWED_LEGACY` (список исключений) с этапа 1 **пуст**: весь WinAPI перенят.
+Любая запись, появившаяся там, означает регресс — и `test_allowlist_is_honest`
+ловит и обратное: устаревшую запись, которой больше нечего разрешать.
+
+## Этап 1: что сделано
+
+Перенесено целиком — и на Windows, и на Linux:
+
+| Что | Было (Windows-код) | Стало |
 |---|---|---|
-| `actions/system.py` | `win32gui`, `winreg`, `ctypes.windll` — окна, железо | 5, 7 |
-| `pyatnitsa_core.py` | `win32api`, `SetConsoleTitleW` | 1 |
-| `make_shortcut.py` | `win32com` | 2 |
-| `vision.py` | `winrt` | 3 |
-| `tts.py` | `winsound`, MCI | 6 |
-| `launcher.py` | `MessageBoxW` | 7 |
+| Питание: блокировка, выключение, перезагрузка, отмена, сон, экран, батарея | `actions/system.py` | `windows/power.py` + `linux/power.py` |
+| Громкость | `actions/system.py` (pycaw/comtypes) | `windows/media.py` + `linux/media.py` (pactl) |
+| Медиа-клавиши | `actions/media.py` (`keybd_event`) | `windows/media.py` + `linux/media.py` (playerctl/pactl) |
+| Яркость | `actions/system.py` (`screen-brightness-control`) | `windows/media.py` + `linux/media.py` (brightnessctl) |
+| Уведомления | `actions/system.py` (PowerShell + NotifyIcon) | `windows/notify.py` + `linux/notify.py` (notify-send) |
+| Модальное окно ошибки | `launcher.py` (`MessageBoxW`) | `windows/notify.py` + `linux/notify.py` (zenity/kdialog/yad) |
+| Открытие файлов | `actions/apps.py` (`os.startfile`) | `windows/apps.py` + `linux/apps.py` (xdg-open) |
+| Открытие URI (`ms-settings:`, `tg://`) | `actions/system.py`, `actions/apps.py` | `windows/apps.py` (`open_uri`) + `linux/apps.py` |
+| Настройки системы (`ms-settings:` по русскому слову) | `actions/system.py` (`_SETTINGS_PAGES`) | `windows/apps.py` (`SETTINGS_PAGES`) + `linux/apps.py` (gnome-control-center/systemsettings) |
+| Стандартные папки («открой загрузки») | `actions/system.py` | `windows/apps.py` + `linux/apps.py` (`COMMON_FOLDERS`) |
+| Ярлык на рабочем столе | `make_shortcut.py` (`win32com`) | `windows/apps.py` (`.lnk`) + `linux/apps.py` (`.desktop`) |
+| Рабочий стол | `make_shortcut.py` | `windows/apps.py` + `linux/apps.py` (`desktop_dir`) |
+| Заголовок консоли | `pyatnitsa_core.py` (`SetConsoleTitleW`) | `windows/system.py` + `linux/system.py` (ANSI) |
+| Процессор, память, CPU, аптайм, процессы | `actions/system.py` (`winreg`, `GlobalMemoryStatusEx`, `tasklist`) | `windows/system.py` + `linux/system.py` (`/proc`, `ps`) |
+| Корзина | `actions/system.py` (`Clear-RecycleBin`) | `windows/system.py` + `linux/system.py` (`gio trash`) |
+| Окна: список, активация, закрытие, свернуть, развернуть, рабочий стол | `actions/system.py` (`win32gui`) | `windows/window_manager.py` + `linux/window_manager.py` (`wmctrl`/`xdotool`) |
+| OCR | `vision.py` (`winrt`) | `windows/ocr.py` + `linux/ocr.py` (`tesseract`) |
+| Буфер обмена | `actions/media.py` (`pyperclip`) | `windows/clipboard.py` + `linux/clipboard.py` (wl-clipboard/xclip/xsel) |
+| Снимок экрана | `actions/media.py` (`ImageGrab`) | `windows/media.py` + `linux/media.py` (grim/gnome-screenshot/spectacle/import/scrot) |
+| Воспроизведение озвучки | `tts.py` (MCI, `winsound`) | `windows/tts_playback.py` + `linux/tts_playback.py` (paplay/aplay/ffplay) |
+| Отмена фразы | `tts._SpeechCancelled` | общее `base.SpeechCancelled` |
 
-Список обязан только сокращаться. Новый файл с WinAPI вне `windows/` валит
-тест сразу; запись, которая больше не нужна, — тоже (`test_allowlist_is_honest`).
+`Actions` и `Vision` остались тонкими: три строки с `platform_call`/
+`platform_flag` из `actions/platform_bridge.py`. Обёртки нужны ради Linux —
+неготовая операция возвращает готовый текст для голоса, а не падает посреди
+разговора.
 
-## Этап 1: что уже перенесено
+## Linux: чем что делается
 
-Половина этапа 1 закрыта — та, что не требует новых контрактов:
+Ни одной новой зависимости Python: только системные пакеты, и каждый адаптер
+сам проверяет, что установлено (`shutil.which`), и пробует инструменты по
+порядку.
 
-| Что | Было | Стало |
+| Группа | Инструменты | Пакеты (Arch / Debian) |
 |---|---|---|
-| Питание: блокировка, выключение, перезагрузка, отмена, сон, экран, батарея | `actions/system.py` | `platform_layer/windows/power.py` |
-| Громкость (pycaw/comtypes) | `actions/system.py` | `platform_layer/windows/media.py` |
-| Медиа-клавиши (`keybd_event`) | `actions/media.py` | `platform_layer/windows/media.py` |
-| Уведомления (PowerShell + NotifyIcon) | `actions/system.py` | `platform_layer/windows/notify.py` |
-| Открытие файлов (`os.startfile`) | `actions/apps.py` | `platform_layer/windows/apps.py` |
-| Открытие URI (`ms-settings:`, `tg://`) | `actions/system.py`, `actions/apps.py` | `platform_layer/windows/apps.py` (`open_uri`) |
-
-`Actions` остались тонкими: три строки с `platform_call`/`platform_flag` из
-`actions/platform_bridge.py`. Обёртки нужны ради Linux — заглушка бросает
-`NotImplementedError`, и ассистент должен это произнести, а не упасть.
-
-Файлы `actions/apps.py` и `actions/media.py` из allowlist убраны: WinAPI в них
-больше нет. Осталось на этап 1: окна и железо в `actions/system.py`, заголовок
-консоли в `pyatnitsa_core.py`, OCR в `vision.py`, MCI/winsound в `tts.py`,
-`MessageBoxW` в `launcher.py`, ярлыки в `make_shortcut.py`.
-
-## Что этап 0 сознательно не делает
-
-* не переключает `config.py` на новый слой путей;
-* не трогает `actions/*.py`, `tts.py`, `vision.py` — поведение Windows-версии
-  остаётся байт в байт;
-* не запускает старые тесты на Linux (они Windows-зависимы — этап 1);
-* не добавляет Linux-реализаций, кроме путей.
+| Пути | XDG | — |
+| Приложения | `xdg-open`, `.desktop`, `webbrowser` | `xdg-utils` / `xdg-utils` |
+| Уведомления | `notify-send`; окна — `zenity`, `kdialog`, `yad` | `libnotify` / `libnotify-bin`, `zenity` / `zenity` |
+| Звук | `pactl` (PipeWire-pulse и PulseAudio) | `libpulse` / `pulseaudio-utils` |
+| Медиа-клавиши | `playerctl`, `pactl` | `playerctl` / `playerctl` |
+| Яркость | `brightnessctl` | `brightnessctl` / `brightnessctl` |
+| Снимок экрана | `grim` (Wayland), `gnome-screenshot`, `spectacle`, `import`, `scrot` | по вкусу / по вкусу |
+| Буфер обмена | `wl-copy`/`wl-paste`, `xclip`, `xsel` | `wl-clipboard`, `xclip` / `wl-clipboard`, `xclip` |
+| OCR | `tesseract` + `pytesseract`, язык `rus+eng` | `tesseract`, `tesseract-data-rus` / `tesseract-ocr`, `tesseract-ocr-rus` |
+| Питание | `loginctl`, `systemctl`, `xset`, `swaymsg`, `/sys/class/power_supply` | `systemd` / `systemd` |
+| Железо | `/proc/cpuinfo`, `/proc/meminfo`, `/proc/stat`, `/proc/uptime`, `ps` | — |
+| Окна | `wmctrl`, `xdotool` | `wmctrl`, `xdotool` / `wmctrl`, `xdotool` |
+| Озвучка | `paplay`, `aplay`, `ffplay` | `libpulse`, `alsa-utils`, `ffmpeg` |
+| Корзина | `gio trash --empty` | `glib2` / `libglib2.0-bin` |
 
 ## CI
 
-* `lint` — ruff на windows-latest (как было);
-* `tests` — все существующие тесты на windows-latest (как было);
+* `lint` — ruff на windows-latest;
+* `tests` — существующие тесты на windows-latest по шагу на файл;
 * `tests-linux` — ubuntu-latest, Python 3.14, `pip install -r app/requirements.txt`,
   затем из `app/`: `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows`.
   Первый прогон (12.12.2026) — зелёный за 38 с: маркеры PEP 508 действительно
@@ -149,12 +174,26 @@ Windows-only пакеты в `requirements.txt` помечены `; sys_platform
 (pywin32, pycaw, comtypes, семь `winrt-*`). На Linux pip их пропускает —
 установка не падает на пакетах, у которых нет колёс под Linux.
 
+`test_platform_windows` включён в оба job: он подменяет системные вызовы, а не
+вызывает их, поэтому одинаково проходит и на Windows, и на Linux. Это и есть
+способ проверять Windows-ветку в ubuntu-CI.
+
 ## Как проверить локально
 
 ```bash
 cd app
 python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows
 python -m ruff check .
+```
+
+Полный прогон (Windows, без `test_error_reason` — он требует настоящего ключа
+LLM в `pyatnitsa_settings.json`):
+
+```bash
+python -m unittest test_utils_regression test_scheduler test_llm_provider test_api \
+  test_power test_screen_report test_launcher test_telegram test_asr \
+  test_platform_paths test_platform_contract test_platform_guard test_platform_windows \
+  test_music test_tts test_streaming test_updates test_scenarios test_local_engine
 ```
 
 Проверить маркеры зависимостей без Linux-машины:
@@ -174,9 +213,9 @@ PY
 ## Дистрибутивы: что значит «под все»
 
 Порт опирается не на дистрибутив, а на общие слои: XDG (каталоги), D-Bus
-(уведомления, logind), PipeWire/PulseAudio (звук), `/sys` (батарея, яркость).
-Всё это одинаково работает в Arch, Debian/Ubuntu, Fedora, openSUSE — разница
-только в том, чем ставить пакеты и как их называть.
+(уведомления, logind), PipeWire/PulseAudio (звук), `/proc` и `/sys` (железо,
+батарея, яркость). Всё это одинаково работает в Arch, Debian/Ubuntu, Fedora,
+openSUSE — разница только в том, чем ставить пакеты и как их называть.
 
 Поэтому:
 
@@ -189,15 +228,28 @@ PY
 
 ## Риски и что не проверено локально
 
+* **Ни одна Linux-команда не запускалась на настоящем Linux.** Все адаптеры
+  написаны и покрыты тестами на уровне контракта (что вернётся при отсутствии
+  инструмента, что запишется в `.desktop`), но реальный `grim`, `pactl`,
+  `wmctrl` в работе не проверены — проверять негде. Первый прогон на живой
+  системе (Arch + Ubuntu) — обязательный шаг перед этапом 7.
 * `ruff` на `main` падал на `E731` в `app/brain.py` (lambda вместо `def`), и это
   блокировало DoD «windows-latest зелёный» на любом этапе. Починено отдельным
   коммитом на ветке порта, поведение не менялось; в `main` правка попадёт при
   слиянии.
+* `test_tts.ToneCacheTests.test_profile_change_clears_again` зависел от
+  окружения: он полагался на активный голос из настроек, а у некоторых голосов
+  каталога профиль тембра — `off`, и «смена на off» ничего не меняла. Тест
+  теперь задаёт начальный профиль явно.
+* `test_error_reason` требует настоящего ключа LLM из `pyatnitsa_settings.json`,
+  поэтому в CI не запускается и в свежем worktree падает — это состояние
+  окружения, а не логика.
 * Колёса под Python 3.14 на Linux для `sherpa-onnx`, `piper-tts`, `av` — первый
   прогон `tests-linux` покажет. Если какое-то не собирается, это отдельная
   задача: пин версии или отложенный импорт, но не «убрать из requirements».
 * `sounddevice` на Linux требует системный PortAudio (`libportaudio2`). Для
   платформенных тестов он не нужен: они не импортируют `tts`. Если понадобится
   на следующих этапах — добавляется `apt-get install -y libportaudio2`.
-* Реальный запуск на Linux пока невозможен: `main.py` тянет `config`, `actions`,
-  `tts`, а они Windows-зависимы. Это и есть содержание этапов 1–7.
+* Реальный запуск `main.py` на Linux пока невозможен: `config.py` читает
+  настройки по Windows-путям, а `overlay.py` и `desktop/` — Windows-код. Это
+  содержание этапов 6 и 7.

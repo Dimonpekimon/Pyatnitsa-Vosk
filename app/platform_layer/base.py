@@ -33,6 +33,14 @@ POWER_DELAY_SEC = 15
 SLEEP_DELAY_SEC = 1.5
 
 
+class SpeechCancelled(Exception):
+    """Фразу отменили: воспроизведение остановлено намеренно.
+
+    Исключение общее для платформ: ``tts.py`` ловит именно его, чтобы
+    отмена не выглядела как сбой вывода звука.
+    """
+
+
 # =====================================================================
 #  ГРУППЫ
 # =====================================================================
@@ -84,13 +92,41 @@ class Apps(Protocol):
     def find_shortcut(self, name: str) -> Path | None:
         """Путь к ярлыку программы в меню «Пуск». None — не нашёлся."""
 
+    def desktop_dir(self) -> Path:
+        """Рабочий стол пользователя: туда кладётся ярлык.
+
+        На Windows это ``Desktop`` (в том числе переехавший в OneDrive), на
+        Linux — ``$XDG_DESKTOP_DIR``, а если он не задан — ``~/Desktop``.
+        """
+
+    def create_shortcut(self, link: Path, target: Path, arguments: str = "",
+                        working_dir: Path | None = None,
+                        description: str = "") -> bool:
+        """Создаёт ярлык на рабочем столе: ``.lnk`` на Windows, ``.desktop``
+        на Linux. False — не получилось.
+
+        Путь к ярлыку передаёт вызывающий: он же решает, что это рабочий стол
+        (см. ``paths.desktop_dir``), — платформа только пишет файл.
+        """
+
 
 @runtime_checkable
 class Media(Protocol):
     """Экран, звук, яркость и мультимедийные клавиши."""
 
-    def screenshot(self, prefix: str = "Screenshot") -> Path | None:
-        """Снимок всех экранов в файл. None — снять не удалось."""
+    def can_grab(self) -> bool:
+        """Есть ли чем снять экран прямо сейчас.
+
+        Нужно общей логике: без этого она проверяла бы только Pillow, а на
+        Linux снимок делают системные утилиты, и Pillow там ни при чём.
+        """
+
+    def grab(self, path: Path) -> bool:
+        """Снимает экран в файл. False — снять не удалось.
+
+        Имя, папку и таймаут выбирает общая логика (``Actions.screenshot``):
+        платформе остаётся только сам захват.
+        """
 
     def media_key(self, vk_code: int) -> None:
         """Нажимает мультимедийную клавишу (play/pause, next, prev)."""
@@ -137,6 +173,13 @@ class Notify(Protocol):
     def notify(self, title: str, message: str) -> bool:
         """Показывает уведомление. False — не получилось."""
 
+    def show_message(self, title: str, message: str, error: bool = False) -> None:
+        """Модальное окно с сообщением: лаунчеру нужно показать ошибку.
+
+        Отдельно от ``notify``: уведомление исчезает само и его можно не
+        заметить, а окно ждёт нажатия — для «не запустилось» это важно.
+        """
+
 
 @runtime_checkable
 class Clipboard(Protocol):
@@ -172,6 +215,62 @@ class TtsPlayback(Protocol):
         """Немедленно глушит любой активный вывод звука."""
 
 
+@runtime_checkable
+class System(Protocol):
+    """Железо, процессы и мелочи вроде заголовка консоли."""
+
+    def processor(self) -> str:
+        """Имя процессора. Пустая строка — прочитать не удалось."""
+
+    def memory_usage(self) -> tuple[int, float, float]:
+        """(загрузка_%, занято_ГБ, всего_ГБ). Нули — прочитать не удалось."""
+
+    def cpu_load(self, sample: float = 0.15) -> int:
+        """Загрузка процессора в процентах. -1 — прочитать не удалось."""
+
+    def uptime_seconds(self) -> int:
+        """Секунды с момента загрузки. 0 — прочитать не удалось."""
+
+    def running_processes(self) -> list[tuple[str, int, int]]:
+        """Процессы: [(имя, экземпляров, память_КБ)]."""
+
+    def empty_trash(self) -> str:
+        """Очищает корзину. Ответ — готовая фраза для голоса."""
+
+    def set_console_title(self, title: str) -> None:
+        """Меняет заголовок окна консоли. Молча, если не получилось."""
+
+
+@runtime_checkable
+class WindowManager(Protocol):
+    """Окна: список, активация, закрытие, сворачивание, рабочий стол."""
+
+    def handles(self) -> list[tuple[str, str]]:
+        """Пары (дескриптор, заголовок) видимых окон в Z-порядке.
+
+        Дескриптор — строка: на Windows это hwnd, на Linux — id окна wmctrl.
+        Общая логика его не разбирает, только передаёт назад в ``activate``.
+        """
+
+    def foreground_title(self) -> str:
+        """Заголовок активного окна. Пустая строка — узнать не удалось."""
+
+    def activate(self, handle: str) -> bool:
+        """Выводит окно вперёд. False — не получилось."""
+
+    def close_active(self) -> bool:
+        """Закрывает активное окно."""
+
+    def minimize_active(self) -> bool:
+        """Сворачивает активное окно."""
+
+    def maximize_active(self) -> bool:
+        """Разворачивает активное окно на весь экран."""
+
+    def show_desktop(self) -> str:
+        """Сворачивает все окна. Ответ — готовая фраза для голоса."""
+
+
 # =====================================================================
 #  СОБРАННАЯ ПЛАТФОРМА
 # =====================================================================
@@ -193,3 +292,5 @@ class Platform:
     clipboard: Clipboard
     ocr: Ocr
     tts: TtsPlayback
+    system: System
+    window_manager: WindowManager
