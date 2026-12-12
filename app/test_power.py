@@ -15,8 +15,11 @@
 
 from __future__ import annotations
 
+import subprocess
 import unittest
+from unittest import mock
 
+import actions
 import config
 import power
 import pyatnitsa_core
@@ -218,44 +221,46 @@ class AssistantTests(unittest.TestCase):
 class ActionTests(unittest.TestCase):
     """Слой действий: перезагрузка с поводом и без."""
 
-    def test_reboot_reason_is_spoken(self):
+    @staticmethod
+    def _run_with_fake_shutdown(call):
+        """Зовёт метод Actions, подменяя саму команду ``shutdown``.
+
+        Подменяется ``subprocess.run`` в windows-адаптере, а не
+        ``_schedule_power``: так проверяется и сборка команды, и то, что
+        настоящий ``shutdown.exe`` не запускается — иначе тест выключил бы
+        машину через 15 секунд.
+        """
         import actions
+        from platform_layer.windows import power as windows_power
 
-        executor = actions.Actions()
-        scheduled: list = []
-        original = actions.system._schedule_power
+        commands: list = []
 
-        def fake(flag, delay):
-            scheduled.append((flag, delay))
-            return True
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0)
 
-        actions.system._schedule_power = fake
-        try:
-            answer = executor.reboot(reason="чтобы применились изменения")
-            silent = executor.reboot()
-        finally:
-            actions.system._schedule_power = original
-        self.assertIn("чтобы применились изменения", answer)
-        self.assertNotIn(", .", silent)
-        self.assertEqual([flag for flag, _delay in scheduled], ["/r", "/r"])
+        with mock.patch.object(windows_power.subprocess, "run", fake_run):
+            call(actions.Actions())
+        return commands
+
+    def test_reboot_reason_is_spoken(self):
+        answers: list = []
+
+        def call(executor):
+            answers.append(executor.reboot(reason="чтобы применились изменения"))
+            answers.append(executor.reboot())
+
+        commands = self._run_with_fake_shutdown(call)
+        self.assertIn("чтобы применились изменения", answers[0])
+        self.assertNotIn(", .", answers[1])
+        self.assertEqual([command[1] for command in commands], ["/r", "/r"])
 
     def test_shutdown_uses_shutdown_flag(self):
-        import actions
-
-        executor = actions.Actions()
-        scheduled: list = []
-        original = actions.system._schedule_power
-
-        def fake(flag, delay):
-            scheduled.append((flag, delay))
-            return True
-
-        actions.system._schedule_power = fake
-        try:
-            executor.shutdown()
-        finally:
-            actions.system._schedule_power = original
-        self.assertEqual(scheduled, [("/s", actions.system.POWER_DELAY_SEC)])
+        commands = self._run_with_fake_shutdown(lambda executor: executor.shutdown())
+        self.assertEqual(
+            commands,
+            [["shutdown", "/s", "/t", str(actions.system.POWER_DELAY_SEC)]],
+        )
 
 
 if __name__ == "__main__":

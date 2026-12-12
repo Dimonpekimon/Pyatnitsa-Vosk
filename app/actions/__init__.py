@@ -53,7 +53,6 @@ class Actions(SystemMixin, AppsMixin, MediaMixin, InfoMixin, MusicMixin):
     """Фасад над доменами. Порядок наследования задаёт поиск метода."""
 
     def __init__(self):
-        self._volume = None
         self._city_cache: dict = {}
         # Путь последнего найденного файла: его отправляет «отправь файл
         # в телеграм». None — поиска ещё не было или он ничего не нашёл.

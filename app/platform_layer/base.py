@@ -63,6 +63,9 @@ class Apps(Protocol):
     def open_path(self, path: Path, label: str = "") -> str:
         """Открывает файл или ярлык тем приложением, что назначено в системе."""
 
+    def open_uri(self, uri: str) -> bool:
+        """Открывает URI системным обработчиком (``ms-settings:``, ``tg://``)."""
+
     def open_url(self, url: str) -> str:
         """Открывает ссылку в браузере по умолчанию."""
 

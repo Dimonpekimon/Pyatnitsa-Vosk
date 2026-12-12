@@ -50,6 +50,11 @@ class StubApps(_Recorder):
         self._record("open_path", path, label)
         return f"Заглушка: открываю {label or Path(path).name}."
 
+    def open_uri(self, uri: str) -> bool:
+        """Считает, что URI открылся, но ничего не делает."""
+        self._record("open_uri", uri)
+        return True
+
     def open_url(self, url: str) -> str:
         """Возвращает ответ, не трогая браузер."""
         self._record("open_url", url)

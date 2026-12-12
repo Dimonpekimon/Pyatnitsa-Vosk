@@ -19,6 +19,9 @@ class LinuxApps(LinuxStub):
     def open_path(self, path: Path, label: str = "") -> str:
         self._unsupported()
 
+    def open_uri(self, uri: str) -> bool:
+        self._unsupported()
+
     def open_url(self, url: str) -> str:
         self._unsupported()
 

@@ -15,8 +15,8 @@ windows-latest, и только потом переводится на Linux п�
 
 | Этап | Модуль | Контракт | Windows | Linux | Тесты | Статус |
 |---|---|---|---|---|---|---|
-| 0. Фундамент | `app/platform_layer/` (`base`, `paths`, `windows/`, `linux/`, `stub`), `requirements.txt`, `ci.yml` | `Paths`, `Apps`, `Media`, `Power`, `Notify`, `Clipboard`, `Ocr`, `TtsPlayback` — по существующим операциям | адаптеры-делегаты в `Actions`/`tts`/`vision`; поведение не изменилось | пути XDG работают по-настоящему; остальные группы — заглушки `NotImplementedError` | `test_platform_paths`, `test_platform_contract`, `test_platform_guard` | в работе: локально 35 тестов зелёные, ждёт первого прогона CI |
-| 1. Контракты и перенос WinAPI | `actions/*.py`, `tts.py`, `vision.py`, `config.py` | контракты без готовых фраз; `Paths` подключается в `config` | WinAPI уезжает из `actions/` в `platform_layer/windows/` без изменения поведения | `Apps`/`Media`/`Power`/`Notify`/`Clipboard`/`Ocr`/`TtsPlayback` пока заглушки | старые тесты + `test_platform_guard` без allowlist | не начат |
+| 0. Фундамент | `app/platform_layer/` (`base`, `paths`, `windows/`, `linux/`, `stub`), `requirements.txt`, `ci.yml` | `Paths`, `Apps`, `Media`, `Power`, `Notify`, `Clipboard`, `Ocr`, `TtsPlayback` — по существующим операциям | адаптеры-делегаты в `Actions`/`tts`/`vision`; поведение не изменилось | пути XDG работают по-настоящему; остальные группы — заглушки `NotImplementedError` | `test_platform_paths`, `test_platform_contract`, `test_platform_guard` | закрыт: CI обеих ОС зелёный |
+| 1. Контракты и перенос WinAPI | `actions/system.py`, `actions/media.py`, `actions/apps.py`, `platform_layer/windows/` | `Power`, `Media.volume/media_key`, `Notify`, `Apps.open_path/open_uri` | питание, громкость, медиа-клавиши, уведомления, открытие файлов и URI — в адаптере; команды и ответы те же | те же группы — заглушки `NotImplementedError` | `test_platform_windows` (18 тестов), `test_power`, `test_screen_report` | в работе: перенесена половина; осталось — окна и железо, OCR, TTS, лаунчер, ярлыки |
 | 2. Ссылки, файлы, приложения, уведомления | `actions/apps.py`, `actions/system.py` (`notify`, `open_settings`), `make_shortcut.py` | `Apps`, `Notify` | `os.startfile`, меню «Пуск», PowerShell-уведомление — в адаптере | `xdg-open`, `.desktop`-файлы, `notify-send` через D-Bus | `test_platform_apps` (новый), guard | не начат |
 | 3. Буфер обмена, скриншоты, OCR | `actions/media.py`, `vision.py` | `Clipboard`, `Media.screenshot`, `Ocr` | `pyperclip`, `ImageGrab`, `winrt` OCR — в адаптере | `wl-clipboard`/`xclip`, `grim`/`import`, `tesseract` | `test_platform_clipboard`, `test_platform_ocr` (новые) | не начат |
 | 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` — в адаптере | `pactl`/`wpctl`, `brightnessctl`, `playerctl` | `test_platform_media` (новый) | не начат |
@@ -96,17 +96,37 @@ Guard-тест `test_platform_guard` сканирует `app/` по AST и па�
 
 | Файл | Что нарушает | Уедет на этапе |
 |---|---|---|
-| `actions/system.py` | `pycaw`, `comtypes`, `winreg`, `win32gui`, `ctypes.windll` | 1, 4, 5 |
-| `actions/media.py` | `ctypes.windll.user32` | 4 |
-| `actions/apps.py` | `os.startfile` | 2 |
+| `actions/system.py` | `win32gui`, `winreg`, `ctypes.windll` — окна, железо | 5, 7 |
+| `pyatnitsa_core.py` | `win32api`, `SetConsoleTitleW` | 1 |
 | `make_shortcut.py` | `win32com` | 2 |
 | `vision.py` | `winrt` | 3 |
 | `tts.py` | `winsound`, MCI | 6 |
 | `launcher.py` | `MessageBoxW` | 7 |
-| `pyatnitsa_core.py` | `win32api`, `SetConsoleTitleW` | 1 |
 
 Список обязан только сокращаться. Новый файл с WinAPI вне `windows/` валит
 тест сразу; запись, которая больше не нужна, — тоже (`test_allowlist_is_honest`).
+
+## Этап 1: что уже перенесено
+
+Половина этапа 1 закрыта — та, что не требует новых контрактов:
+
+| Что | Было | Стало |
+|---|---|---|
+| Питание: блокировка, выключение, перезагрузка, отмена, сон, экран, батарея | `actions/system.py` | `platform_layer/windows/power.py` |
+| Громкость (pycaw/comtypes) | `actions/system.py` | `platform_layer/windows/media.py` |
+| Медиа-клавиши (`keybd_event`) | `actions/media.py` | `platform_layer/windows/media.py` |
+| Уведомления (PowerShell + NotifyIcon) | `actions/system.py` | `platform_layer/windows/notify.py` |
+| Открытие файлов (`os.startfile`) | `actions/apps.py` | `platform_layer/windows/apps.py` |
+| Открытие URI (`ms-settings:`, `tg://`) | `actions/system.py`, `actions/apps.py` | `platform_layer/windows/apps.py` (`open_uri`) |
+
+`Actions` остались тонкими: три строки с `platform_call`/`platform_flag` из
+`actions/platform_bridge.py`. Обёртки нужны ради Linux — заглушка бросает
+`NotImplementedError`, и ассистент должен это произнести, а не упасть.
+
+Файлы `actions/apps.py` и `actions/media.py` из allowlist убраны: WinAPI в них
+больше нет. Осталось на этап 1: окна и железо в `actions/system.py`, заголовок
+консоли в `pyatnitsa_core.py`, OCR в `vision.py`, MCI/winsound в `tts.py`,
+`MessageBoxW` в `launcher.py`, ярлыки в `make_shortcut.py`.
 
 ## Что этап 0 сознательно не делает
 
@@ -121,7 +141,9 @@ Guard-тест `test_platform_guard` сканирует `app/` по AST и па�
 * `lint` — ruff на windows-latest (как было);
 * `tests` — все существующие тесты на windows-latest (как было);
 * `tests-linux` — ubuntu-latest, Python 3.14, `pip install -r app/requirements.txt`,
-  затем из `app/`: `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard`.
+  затем из `app/`: `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows`.
+  Первый прогон (12.12.2026) — зелёный за 38 с: маркеры PEP 508 действительно
+  пропускают Windows-пакеты, платформенные тесты проходят на Linux.
 
 Windows-only пакеты в `requirements.txt` помечены `; sys_platform == "win32"`
 (pywin32, pycaw, comtypes, семь `winrt-*`). На Linux pip их пропускает —
@@ -131,7 +153,7 @@ Windows-only пакеты в `requirements.txt` помечены `; sys_platform
 
 ```bash
 cd app
-python -m unittest -v test_platform_paths test_platform_contract test_platform_guard
+python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows
 python -m ruff check .
 ```
 
@@ -167,10 +189,10 @@ PY
 
 ## Риски и что не проверено локально
 
-* `ruff` на `main` уже красный: `E731` (lambda вместо `def`) в `app/brain.py:879`
-  и `app/brain.py:884`. К порту это отношения не имеет — проверено через
-  `git show main:app/brain.py`, — но блокирует пункт DoD «windows-latest
-  зелёный». Чинится отдельным коммитом на две строки.
+* `ruff` на `main` падал на `E731` в `app/brain.py` (lambda вместо `def`), и это
+  блокировало DoD «windows-latest зелёный» на любом этапе. Починено отдельным
+  коммитом на ветке порта, поведение не менялось; в `main` правка попадёт при
+  слиянии.
 * Колёса под Python 3.14 на Linux для `sherpa-onnx`, `piper-tts`, `av` — первый
   прогон `tests-linux` покажет. Если какое-то не собирается, это отдельная
   задача: пин версии или отложенный импорт, но не «убрать из requirements».

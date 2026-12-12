@@ -71,6 +71,9 @@ jobs:
       - name: test_screen_report
         working-directory: app
         run: python -m unittest -v test_screen_report
+      - name: test_platform_windows
+        working-directory: app
+        run: python -m unittest -v test_platform_windows
 
   # Платформенный слой на Linux: импорт, выбор ОС, пути XDG и guard-тест.
   # Зависимости ставятся те же, что и на Windows: так проверяется, что маркеры
@@ -90,4 +93,4 @@ jobs:
         run: python -m pip install --upgrade pip -r app/requirements.txt
       - name: Платформенные тесты
         working-directory: app
-        run: python -m unittest -v test_platform_paths test_platform_contract test_platform_guard
+        run: python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows

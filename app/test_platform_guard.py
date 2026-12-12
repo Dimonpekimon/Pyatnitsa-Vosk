@@ -52,9 +52,7 @@ SKIP_DIRS = frozenset({"node_modules", "build", "dist", "__pycache__", ".git", "
 #: файл переедет в ``platform_layer/windows/`` (см. PORTING.md).
 #: TODO(этап 1+): список сокращается по мере переноса и должен опустеть к этапу 7.
 ALLOWED_LEGACY = {
-    "actions/apps.py": "os.startfile — этап 2 (открытие файлов и ярлыков)",
-    "actions/media.py": "ctypes.windll.user32 для медиа-клавиш — этап 4",
-    "actions/system.py": "pycaw, comtypes, winreg, win32gui, ctypes — этапы 1, 4, 5",
+    "actions/system.py": "win32gui, winreg, ctypes — окна и железо, этапы 5 и 7",
     "launcher.py": "MessageBoxW для окна с ошибкой — этап 7",
     "make_shortcut.py": "win32com для ярлыков — этап 2",
     "pyatnitsa_core.py": "заголовок консоли через kernel32/win32api — этап 1",

@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import re
 import threading
 from collections import deque
@@ -15,9 +14,11 @@ from datetime import datetime
 from pathlib import Path
 
 import config
+from platform_layer import get_platform
 from utils import normalize_text, stem_ru
 
 from .failures import note as _fail
+from .platform_bridge import platform_flag
 
 #: Строка заметки: «[2026-11-12 10:00] текст». Заметки пишутся локальным
 #: временем строкой, поэтому в datetime их не переводим — только показываем.
@@ -46,12 +47,7 @@ SCREENSHOT_TIMEOUT_SEC = 10.0
 class MediaMixin:
     # ---------------- МЕДИА ----------------
     def media_key(self, vk_code: int) -> None:
-        try:
-            user32 = ctypes.windll.user32
-            user32.keybd_event(vk_code, 0, 0, 0)
-            user32.keybd_event(vk_code, 0, 2, 0)
-        except Exception as exc:  # noqa: BLE001
-            _fail("медиа-клавиша", f"Ошибка медиа-клавиши: {exc}")
+        platform_flag(get_platform().media.media_key, vk_code)
 
     # ---------------- СКРИНШОТ ----------------
     def screenshot(self, prefix: str = "Screenshot") -> Path | None:

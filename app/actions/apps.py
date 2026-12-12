@@ -13,9 +13,11 @@ import webbrowser
 from pathlib import Path
 
 import config
+from platform_layer import get_platform
 from utils import normalize_text
 
 from .failures import note as _fail
+from .platform_bridge import platform_call, platform_flag
 
 
 class AppsMixin:
@@ -43,13 +45,10 @@ class AppsMixin:
 
         Без label берётся имя файла; для «Telegram.exe» это звучало бы как
         «Открыл Telegram.exe», поэтому программы передают своё название.
+        Сам ``os.startfile`` живёт в windows-адаптере: общая логика его не
+        знает.
         """
-        try:
-            os.startfile(str(path))  # noqa: S606 — Windows-only API
-            return f"Открыл {label or path.name}."
-        except Exception as exc:  # noqa: BLE001
-            _fail("запуск программы", f"Не удалось открыть {path}: {exc}")
-            return f"Не удалось открыть {path.name}."
+        return platform_call(get_platform().apps.open_path, Path(path), label)
 
     #: Русские названия популярных программ -> как они подписаны в «Пуске».
     #: Без этого словаря «открой телеграм» не находил ничего: ярлык в «Пуске»
@@ -217,11 +216,8 @@ class AppsMixin:
 
         # Версия из Microsoft Store не имеет .exe по известному пути, зато
         # регистрирует протокол tg:// — этого достаточно, чтобы её запустить.
-        try:
-            os.startfile("tg://")  # noqa: S606 — Windows-only API
+        if platform_flag(get_platform().apps.open_uri, "tg://"):
             return "Открываю Telegram."
-        except OSError:
-            pass
 
         webbrowser.open("https://web.telegram.org")
         return "Не нашёл Telegram на компьютере — открыл веб-версию, сэр."

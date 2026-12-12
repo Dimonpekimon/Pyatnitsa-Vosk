@@ -15,88 +15,26 @@ import re
 import shutil
 import socket
 import subprocess
-import threading
 import time
 from difflib import SequenceMatcher
 from pathlib import Path
 
 import config
-from utils import contains_word, human_duration, log, normalize_text, plural_ru
+from platform_layer import get_platform
+from platform_layer.base import POWER_DELAY_SEC
+from utils import contains_word, human_duration, normalize_text, plural_ru
 
 from .failures import note as _fail
-
-
-def _ps_escape(text: str) -> str:
-    return (text or "").replace("'", "''").replace("\n", " ")[:200]
-
-
-#: Секунд до выключения или перезагрузки. Столько же, сколько было раньше:
-#: человек успевает передумать и сказать «отмена выключения».
-POWER_DELAY_SEC = 15
-
-
-def _schedule_power(flag: str, delay: int) -> bool:
-    """Ставит таймер питания штатной командой Windows. False — не вышло.
-
-    ``/s`` — выключение, ``/r`` — перезагрузка, ``/t`` — задержка. Оба
-    действия различаются одним флагом, поэтому команда живёт в одном месте:
-    копия с другим флагом рано или поздно разошлась бы с оригиналом.
-    """
-    try:
-        subprocess.run(["shutdown", flag, "/t", str(max(0, int(delay)))],
-                       check=False,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return True
-    except Exception as exc:  # noqa: BLE001
-        _fail("питание", f"Команда shutdown {flag} не выполнилась: {exc}")
-        return False
+from .platform_bridge import platform_call, platform_flag
 
 
 class SystemMixin:
     # ---------------- ГРОМКОСТЬ ----------------
-    def _volume_interface(self):
-        if self._volume is not None:
-            return self._volume
-        from ctypes import POINTER, cast
-
-        from comtypes import CLSCTX_ALL
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-
-        device = AudioUtilities.GetSpeakers()
-        if hasattr(device, "EndpointVolume"):          # pycaw >= 2024
-            self._volume = device.EndpointVolume
-        else:                                          # старый API
-            interface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            self._volume = cast(interface, POINTER(IAudioEndpointVolume))
-        return self._volume
-
     def volume(self, direction: str = "up", step: float = 0.1,
                level: int | None = None) -> str:
         if not config.FEATURES["pycaw"]:
             return "Для управления звуком установите pycaw: pip install pycaw comtypes"
-        try:
-            volume = self._volume_interface()
-            if direction == "mute":
-                volume.SetMute(1, None)
-                return "Звук отключён, сэр."
-            if direction == "unmute":
-                volume.SetMute(0, None)
-                return "Звук снова включён."
-            if level is not None:
-                new_level = min(100, max(0, int(level))) / 100.0
-            else:
-                current = volume.GetMasterVolumeLevelScalar()
-                delta = step if direction == "up" else -step
-                new_level = min(1.0, max(0.0, current + delta))
-            volume.SetMasterVolumeLevelScalar(new_level, None)
-            if volume.GetMute():
-                volume.SetMute(0, None)
-            percent = int(round(new_level * 100))
-            verb = "увеличил" if direction == "up" else "уменьшил"
-            return f"Громкость {verb} до {percent} процентов."
-        except Exception as exc:  # noqa: BLE001
-            _fail("громкость", f"Ошибка управления громкостью: {exc}")
-            return "Не удалось изменить громкость, сэр."
+        return platform_call(get_platform().media.volume, direction, step, level)
 
     # ---------------- ЯРКОСТЬ ----------------
     def brightness(self, direction: str = "up", step: int = 10,
@@ -120,20 +58,11 @@ class SystemMixin:
 
     # ---------------- ПИТАНИЕ ----------------
     def lock_screen(self) -> str:
-        try:
-            ctypes.windll.user32.LockWorkStation()
-            return "Рабочая станция заблокирована, сэр."
-        except Exception as exc:  # noqa: BLE001
-            _fail("блокировка экрана", f"Не удалось заблокировать экран: {exc}")
-            return "Не удалось заблокировать экран."
+        return platform_call(get_platform().power.lock_screen)
 
     def shutdown(self, delay: int = POWER_DELAY_SEC) -> str:
         """Выключает компьютер с задержкой — время передумать."""
-        if not _schedule_power("/s", delay):
-            return "Не удалось выключить компьютер."
-        log(f"Выключение запланировано через {delay} с.", "info")
-        return (f"Выключаю компьютер через {delay} секунд. "
-                "Скажите «отмена выключения», чтобы остановить.")
+        return platform_call(get_platform().power.shutdown, delay)
 
     def reboot(self, delay: int = POWER_DELAY_SEC, reason: str = "") -> str:
         """Перезагружает компьютер.
@@ -141,29 +70,10 @@ class SystemMixin:
         ``reason`` — зачем перезагрузка («чтобы применились изменения»).
         Он звучит в ответе, чтобы человек слышал: его поняли правильно.
         """
-        if not _schedule_power("/r", delay):
-            return "Не удалось перезагрузить компьютер."
-        log(f"Перезагрузка запланирована через {delay} с. "
-            f"Повод: {reason or 'не назван'}.", "info")
-        tail = f", {reason}" if reason else ""
-        return (f"Перезагрузка через {delay} секунд{tail}. "
-                "Скажите «отмена выключения», чтобы остановить.")
+        return platform_call(get_platform().power.reboot, delay, reason)
 
     def cancel_shutdown(self) -> str:
-        try:
-            # errors="replace": Windows пишет в консоль кодировкой OEM (cp866),
-            # и без этого поток чтения падал с UnicodeDecodeError, когда
-            # отменять было нечего. На результат это не влияет — важен код
-            # возврата.
-            result = subprocess.run(["shutdown", "/a"], capture_output=True, text=True,
-                                    errors="replace",
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if result.returncode == 0:
-                return "Отменил выключение, сэр."
-            return "Нечего отменять — таймер выключения не запущен."
-        except Exception as exc:  # noqa: BLE001
-            _fail("отмена выключения", f"Ошибка отмены выключения: {exc}")
-            return "Не удалось отменить выключение."
+        return platform_call(get_platform().power.cancel_shutdown)
 
     # ---------------- ОКНА ----------------
     def switch_window(self) -> str:
@@ -627,34 +537,8 @@ class SystemMixin:
 
     @staticmethod
     def battery() -> str:
-        """Заряд батареи через системный API Windows."""
-        try:
-            class _PowerStatus(ctypes.Structure):
-                # Поля — беззнаковые байты: у знакового c_byte значение 255
-                # («нет данных») превратилось бы в -1, и заряд показывался бы
-                # как «-1 процент».
-                _fields_ = [
-                    ("ACLineStatus", ctypes.c_ubyte),
-                    ("BatteryFlag", ctypes.c_ubyte),
-                    ("BatteryLifePercent", ctypes.c_ubyte),
-                    ("SystemStatusFlag", ctypes.c_ubyte),
-                    ("BatteryLifeTime", ctypes.c_ulong),
-                    ("BatteryFullLifeTime", ctypes.c_ulong),
-                ]
-
-            status = _PowerStatus()
-            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
-                return "Не удалось определить состояние питания, сэр."
-            percent = int(status.BatteryLifePercent)
-            if percent == 255:
-                return "Батарея не обнаружена — похоже, это стационарный компьютер, сэр."
-            on_ac = status.ACLineStatus == 1
-            tail = "питание от сети" if on_ac else "работаю от батареи"
-            word = plural_ru(percent, "процент", "процента", "процентов")
-            return f"Заряд батареи {percent} {word}, {tail}."
-        except Exception as exc:  # noqa: BLE001
-            _fail("батарея", f"Ошибка чтения заряда батареи: {exc}")
-            return "Не удалось узнать заряд батареи, сэр."
+        """Заряд батареи через системный API."""
+        return platform_call(get_platform().power.battery)
 
     @staticmethod
     def memory_usage() -> tuple:
@@ -780,16 +664,7 @@ class SystemMixin:
     @staticmethod
     def monitor_off() -> str:
         """Гасит экран, не блокируя компьютер."""
-        try:
-            HWND_BROADCAST = 0xFFFF
-            WM_SYSCOMMAND = 0x0112
-            SC_MONITORPOWER = 0xF170
-            ctypes.windll.user32.SendMessageW(
-                HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)
-            return "Гашу экран, сэр. Двиньте мышью, чтобы вернуть."
-        except Exception as exc:  # noqa: BLE001
-            _fail("монитор", f"Не удалось выключить монитор: {exc}")
-            return "Не удалось выключить монитор, сэр."
+        return platform_call(get_platform().power.monitor_off)
 
     @staticmethod
     def sleep_mode(delay: float = 1.5) -> str:
@@ -799,19 +674,7 @@ class SystemMixin:
         машина засыпает раньше, чем ассистент успевает попрощаться, и ответ
         просто не звучит.
         """
-        def _suspend() -> None:
-            time.sleep(max(0.0, float(delay)))
-            try:
-                ctypes.windll.powrprof.SetSuspendState(False, False, False)
-            except Exception as exc:  # noqa: BLE001
-                _fail("спящий режим", f"Ошибка спящего режима: {exc}")
-
-        try:
-            threading.Thread(target=_suspend, name="pyatnitsa-sleep", daemon=True).start()
-        except Exception as exc:  # noqa: BLE001
-            _fail("спящий режим", f"Не удалось запланировать сон: {exc}")
-            return "Не удалось перейти в спящий режим, сэр."
-        return f"Перехожу в спящий режим через {int(delay)} секунду, сэр."
+        return platform_call(get_platform().power.sleep_mode, delay)
 
     def processor(self) -> str:
         """Имя процессора и число логических ядер.
@@ -872,17 +735,16 @@ class SystemMixin:
             if any(key in text for key in keys):
                 if not path.exists():
                     return f"Папка «{label}» не найдена, сэр."
-                try:
-                    os.startfile(str(path))  # noqa: S606 — Windows-only API
-                except OSError as exc:
-                    log(f"Не удалось открыть {path}: {exc}", "error")
+                if not platform_flag(get_platform().apps.open_uri, str(path)):
                     return f"Не удалось открыть папку «{label}», сэр."
                 return f"Открываю папку «{label}»."
         return "Какую папку открыть, сэр? Например, «открой загрузки»."
 
     # ---------------- НАСТРОЙКИ WINDOWS ----------------
-    #: Страницы «Параметров» Windows. URI открывается через os.startfile —
-    #: это штатный способ, отдельные библиотеки не нужны.
+    #: Страницы «Параметров» Windows. URI открывается системным обработчиком
+    #: через платформенный слой — это штатный способ, отдельные библиотеки не
+    #: нужны. Таблица остаётся здесь: она про команды и русские названия, а не
+    #: про WinAPI.
     _SETTINGS_PAGES = (
         (("панель управления", "control panel"), "control", "панель управления"),
         (("bluetooth", "блютуз", "блютус", "блютуф"), "ms-settings:bluetooth", "настройки Bluetooth"),
@@ -908,12 +770,9 @@ class SystemMixin:
             if any(key in text for key in keys):
                 uri, label = page, name
                 break
-        try:
-            os.startfile(uri)  # noqa: S606 — Windows-only API
-            return f"Открываю {label}."
-        except OSError as exc:
-            log(f"Не удалось открыть настройки ({uri}): {exc}", "error")
+        if not platform_flag(get_platform().apps.open_uri, uri):
             return "Не удалось открыть настройки, сэр."
+        return f"Открываю {label}."
 
     # ---------------- РАБОЧИЙ СТОЛ ----------------
     @staticmethod
@@ -953,23 +812,5 @@ class SystemMixin:
     # ---------------- УВЕДОМЛЕНИЯ ----------------
     @staticmethod
     def notify(title: str, message: str) -> bool:
-        """Всплывающее уведомление Windows без сторонних библиотек."""
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms;"
-            "$n = New-Object System.Windows.Forms.NotifyIcon;"
-            "$n.Icon = [System.Drawing.SystemIcons]::Information;"
-            "$n.Visible = $true;"
-            f"$n.ShowBalloonTip(8000, '{_ps_escape(title)}', "
-            f"'{_ps_escape(message)}', [System.Windows.Forms.ToolTipIcon]::Info);"
-            "Start-Sleep -Seconds 9; $n.Dispose();"
-        )
-        try:
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            return True
-        except Exception as exc:  # noqa: BLE001
-            _fail("уведомление", f"Не удалось показать уведомление: {exc}")
-            return False
+        """Всплывающее уведомление системы."""
+        return platform_flag(get_platform().notify.notify, title, message)
