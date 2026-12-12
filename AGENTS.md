@@ -26,7 +26,8 @@ Linux. Порядок этапов и их статусы — в `PORTING.md`.
 Задача не закрыта, пока:
 
 1. `windows-latest` зелёный — `ruff` и все тесты (`app/test_*.py`);
-2. `ubuntu-latest` зелёный — платформенные тесты (`tests-linux` job);
+2. `ubuntu-latest` зелёный — платформенные тесты (`tests-linux` job), включая
+   `test_platform_imports`: ядро обязано импортироваться без Windows-пакетов;
 3. `PORTING.md` обновлён: статус этапа и фактическое состояние, а не «почти
    готово»;
 4. `test_platform_guard` зелёный, `ALLOWED_LEGACY` не вырос;

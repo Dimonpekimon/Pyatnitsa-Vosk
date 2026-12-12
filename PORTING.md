@@ -16,7 +16,7 @@ windows-latest, и только потом переводится на Linux п�
 | Этап | Модуль | Контракт | Windows | Linux | Тесты | Статус |
 |---|---|---|---|---|---|---|
 | 0. Фундамент | `app/platform_layer/` (`base`, `paths`, `windows/`, `linux/`, `stub`), `requirements.txt`, `ci.yml` | `Paths`, `Apps`, `Media`, `Power`, `Notify`, `Clipboard`, `Ocr`, `TtsPlayback` | адаптеры-делегаты в `Actions`/`tts`/`vision`; поведение не изменилось | пути XDG работают по-настоящему; остальные группы — заглушки `NotImplementedError` | `test_platform_paths`, `test_platform_contract`, `test_platform_guard` | закрыт: CI обеих ОС зелёный |
-| 1. Контракты и перенос WinAPI | `actions/*.py`, `tts.py`, `vision.py`, `launcher.py`, `make_shortcut.py`, `pyatnitsa_core.py`, `platform_layer/` | `System`, `WindowManager`, `Apps.create_shortcut/desktop_dir`, `Notify.show_message`, `Media.grab/can_grab`, общий `SpeechCancelled` | весь WinAPI — в `platform_layer/windows/`; поведение и тексты ответов те же | **все группы реализованы** через системные утилиты (см. таблицу ниже) | `test_platform_windows` (37), `test_platform_contract` + `test_platform_paths` + `test_platform_guard` (38), allowlist пуст | сделано, ждёт зелёного CI |
+| 1. Контракты и перенос WinAPI | `actions/*.py`, `tts.py`, `vision.py`, `launcher.py`, `make_shortcut.py`, `pyatnitsa_core.py`, `platform_layer/` | `System`, `WindowManager`, `Apps.create_shortcut/desktop_dir`, `Notify.show_message`, `Media.grab/can_grab`, общий `SpeechCancelled` | весь WinAPI — в `platform_layer/windows/`; поведение и тексты ответов те же | **все группы реализованы** через системные утилиты (см. таблицу ниже) | `test_platform_windows` (38), `test_platform_contract` + `test_platform_paths` + `test_platform_guard` (38), allowlist пуст | закрыт: CI обеих ОС зелёный (run #10) |
 | 2. Ссылки, файлы, приложения, уведомления | `actions/apps.py`, `actions/system.py`, `make_shortcut.py` | `Apps`, `Notify` | `os.startfile`, меню «Пуск», PowerShell-уведомление, `.lnk` через `WScript.Shell` | `xdg-open`, `.desktop`-файлы, `notify-send` + zenity/kdialog/yad | `test_platform_windows.AppsTests/NotifyTests`, `test_platform_contract.LinuxPlatformTests` | сделано вместе с этапом 1 |
 | 3. Буфер обмена, скриншоты, OCR | `actions/media.py`, `vision.py` | `Clipboard`, `Media.grab`, `Ocr` | `pyperclip`, `ImageGrab`, `Windows.Media.Ocr` | `wl-clipboard`/`xclip`/`xsel`, `grim`/`gnome-screenshot`/`spectacle`/`import`/`scrot`, `tesseract` | `test_platform_windows.MediaTests`, `test_platform_contract.LinuxPlatformTests` | сделано вместе с этапом 1 |
 | 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` | `pactl`, `playerctl`, `brightnessctl` | `test_platform_windows.MediaTests` | сделано вместе с этапом 1 |
@@ -161,14 +161,33 @@ app/platform_layer/
 | Озвучка | `paplay`, `aplay`, `ffplay` | `libpulse`, `alsa-utils`, `ffmpeg` |
 | Корзина | `gio trash --empty` | `glib2` / `libglib2.0-bin` |
 
+## Импорт ядра на Linux
+
+Отдельная проверка `test_platform_imports` импортирует всё ядро
+(`config`, `actions`, `tts`, `vision`, `speech`, `asr`, `api`, `telegram_bot`,
+`overlay`, `pyatnitsa_core`, `launcher`, `make_shortcut`) в процессе, где
+`pywin32`, `pycaw`, `comtypes`, `winrt`, `winsound`, `winreg`, `pyautogui`,
+`pyttsx3` и `pyperclip` **заблокированы**. Это модель чужой ОС: на Windows она
+ловит ровно то, что сломается на Linux.
+
+С этапа 1 проверка проходит: ни один модуль не тянет Windows-пакеты на этапе
+импорта. Значит `main.py` на Linux доходит до загрузки моделей, и остаются
+только задачи этапов 6–8 (настройки в XDG, UI, упаковка), а не «импорт падает
+на pywin32».
+
 ## CI
 
 * `lint` — ruff на windows-latest;
 * `tests` — существующие тесты на windows-latest по шагу на файл;
-* `tests-linux` — ubuntu-latest, Python 3.14, `pip install -r app/requirements.txt`,
-  затем из `app/`: `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows`.
+* `tests-linux` — ubuntu-latest, Python 3.14, `apt-get install libportaudio2`,
+  `pip install -r app/requirements.txt`, затем из `app/`:
+  `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows test_platform_imports`.
   Первый прогон (12.12.2026) — зелёный за 38 с: маркеры PEP 508 действительно
   пропускают Windows-пакеты, платформенные тесты проходят на Linux.
+  Прогон этапа 1 — зелёный за 26 с; до этого job ловил настоящую ошибку: два
+  теста Windows-адаптера полагались на то, что в домашнем каталоге раннера есть
+  «Загрузки» и «Рабочий стол». Теперь домашний каталог в тестах подменяется
+  временным — проверяется адаптер, а не содержимое машины.
 
 Windows-only пакеты в `requirements.txt` помечены `; sys_platform == "win32"`
 (pywin32, pycaw, comtypes, семь `winrt-*`). На Linux pip их пропускает —
@@ -250,6 +269,6 @@ openSUSE — разница только в том, чем ставить пак
 * `sounddevice` на Linux требует системный PortAudio (`libportaudio2`). Для
   платформенных тестов он не нужен: они не импортируют `tts`. Если понадобится
   на следующих этапах — добавляется `apt-get install -y libportaudio2`.
-* Реальный запуск `main.py` на Linux пока невозможен: `config.py` читает
-  настройки по Windows-путям, а `overlay.py` и `desktop/` — Windows-код. Это
-  содержание этапов 6 и 7.
+* Реальный запуск `main.py` на Linux не проверялся: машины нет. Импорт ядра
+  без Windows-пакетов уже проходит (`test_platform_imports`), поэтому остаются
+  этапы 6–8: настройки в XDG вместо каталога программы, UI и упаковка.
