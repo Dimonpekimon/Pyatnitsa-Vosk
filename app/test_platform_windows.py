@@ -254,7 +254,12 @@ class AppsTests(unittest.TestCase):
 
     def test_desktop_dir_is_the_desktop(self):
         """Ярлык кладётся на рабочий стол, а не в домашний каталог."""
-        self.assertEqual(windows_apps.WindowsApps().desktop_dir().name, "Desktop")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "Desktop").mkdir()
+            with mock.patch("pathlib.Path.home", return_value=home):
+                desktop = windows_apps.WindowsApps().desktop_dir()
+        self.assertEqual(desktop, home / "Desktop")
 
     def test_open_settings_picks_the_page_by_russian_word(self):
         """«блютуз» открывает раздел Bluetooth, а не корень настроек."""
@@ -277,11 +282,22 @@ class AppsTests(unittest.TestCase):
                              "Не удалось открыть настройки, сэр.")
 
     def test_open_common_folder_opens_downloads(self):
-        with mock.patch.object(windows_apps.WindowsApps, "open_uri",
-                               return_value=True) as open_uri:
-            answer = windows_apps.WindowsApps().open_common_folder("открой загрузки")
-        self.assertEqual(open_uri.call_args.args[0], str(Path.home() / "Downloads"))
+        """Домашний каталог подменяем: на чистом раннере папки «Загрузки» нет."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "Downloads").mkdir()
+            with mock.patch("pathlib.Path.home", return_value=home), \
+                    mock.patch.object(windows_apps.WindowsApps, "open_uri",
+                                      return_value=True) as open_uri:
+                answer = windows_apps.WindowsApps().open_common_folder("открой загрузки")
+        self.assertEqual(open_uri.call_args.args[0], str(home / "Downloads"))
         self.assertEqual(answer, "Открываю папку «Загрузки».")
+
+    def test_open_common_folder_reports_missing_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("pathlib.Path.home", return_value=Path(tmp)):
+                answer = windows_apps.WindowsApps().open_common_folder("загрузки")
+        self.assertEqual(answer, "Папка «Загрузки» не найдена, сэр.")
 
     def test_open_common_folder_asks_which_one(self):
         answer = windows_apps.WindowsApps().open_common_folder("абракадабра")
