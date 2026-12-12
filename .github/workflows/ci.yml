@@ -3,7 +3,11 @@ name: CI
 # Что проверяется на каждый push и pull request:
 #   1. ruff — линтер (конфиг в app/pyproject.toml, line-length 120);
 #   2. unittest — модульные тесты проекта, по шагу на файл: падение любого
-#      останавливает job, поэтому «зелёный» здесь означает «все зелёные».
+#      останавливает job, поэтому «зелёный» здесь означает «все зелёные»;
+#   3. tests-linux — платформенные тесты на ubuntu-latest: фундамент порта на
+#      Linux (этап 0, см. PORTING.md). Остальные тесты Windows-зависимы
+#      (pywin32, winrt, ctypes.windll), поэтому на Linux пока не запускаются:
+#      job был бы красным с первого дня. Это отдельная задача этапа 1.
 #
 # selftest.py в CI не запускается намеренно: три его проверки требуют
 # скачанных голосов Piper (63 МБ), а ToneCacheTests в test_tts.py — ещё и
@@ -67,3 +71,23 @@ jobs:
       - name: test_screen_report
         working-directory: app
         run: python -m unittest -v test_screen_report
+
+  # Платформенный слой на Linux: импорт, выбор ОС, пути XDG и guard-тест.
+  # Зависимости ставятся те же, что и на Windows: так проверяется, что маркеры
+  # PEP 508 в requirements.txt действительно пропускают pywin32, pycaw,
+  # comtypes и winrt-*, а не «просто не мешают».
+  tests-linux:
+    name: unittest (linux, platform)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+      - name: Зависимости
+        run: python -m pip install --upgrade pip -r app/requirements.txt
+      - name: Платформенные тесты
+        working-directory: app
+        run: python -m unittest -v test_platform_paths test_platform_contract test_platform_guard

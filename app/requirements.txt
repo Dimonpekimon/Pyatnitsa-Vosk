@@ -2,6 +2,14 @@
 # Установка:  pip install -r requirements.txt
 # Всё сразу (пакеты + голос + модель + сборка окна):  install.bat
 # Только отчёт о том, чего не хватает:                python install_dependencies.py --check
+#
+# Windows-only пакеты помечены маркером PEP 508 (; sys_platform == "win32"):
+# на Linux pip их пропускает и установка не падает на pywin32, колёс под Linux
+# у которого нет. Ничего не удалено — Windows-версия ставится ровно как раньше.
+#
+# Системные библиотеки (PortAudio для sounddevice, xclip/wl-clipboard для
+# pyperclip) в requirements не входят и на Linux ставятся пакетным менеджером —
+# это ожидаемо, см. PORTING.md.
 
 # --- Ядро ---
 numpy>=2.0
@@ -29,11 +37,15 @@ soxr>=0.5
 piper-tts>=1.2
 edge-tts>=7.0
 pyttsx3>=2.90
-pywin32>=306
+# pywin32 — SAPI5 и COM. Колёс под Linux не существует вообще, поэтому маркер
+# здесь обязателен: без него pip install -r падает уже на разборе пакета.
+pywin32>=306 ; sys_platform == "win32"
 
 # --- Системные функции ---
-pycaw>=20240210
-comtypes>=1.2
+# pycaw и comtypes — обёртки Core Audio через COM. На Linux их аналог
+# (PipeWire/PulseAudio) будет отдельной реализацией, а не этим пакетом.
+pycaw>=20240210 ; sys_platform == "win32"
+comtypes>=1.2 ; sys_platform == "win32"
 screen-brightness-control>=0.23
 pyautogui>=0.9.54
 pillow>=10.0
@@ -44,13 +56,15 @@ ddgs>=9.0
 wikipedia>=1.4             # запасной источник, если DuckDuckGo не ответил
 
 # --- OCR экрана (встроенный движок Windows, русский поддерживается) ---
-winrt-Windows.Media.Ocr
-winrt-Windows.Storage
-winrt-Windows.Storage.Streams
-winrt-Windows.Graphics.Imaging
-winrt-Windows.Globalization
-winrt-Windows.Foundation
-winrt-Windows.Foundation.Collections
+# Пакеты winrt-* собираются только под Windows: на Linux их не установить.
+# Linux-OCR (tesseract) — этап 3, см. PORTING.md.
+winrt-Windows.Media.Ocr ; sys_platform == "win32"
+winrt-Windows.Storage ; sys_platform == "win32"
+winrt-Windows.Storage.Streams ; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging ; sys_platform == "win32"
+winrt-Windows.Globalization ; sys_platform == "win32"
+winrt-Windows.Foundation ; sys_platform == "win32"
+winrt-Windows.Foundation.Collections ; sys_platform == "win32"
 
 # --- Опционально ---
 python-telegram-bot>=21.0     # управление Пятницаом с телефона
