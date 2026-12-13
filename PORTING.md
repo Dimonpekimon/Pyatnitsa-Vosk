@@ -22,7 +22,7 @@ windows-latest, и только потом переводится на Linux п�
 | 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` | `pactl`, `playerctl`, `brightnessctl` | `test_platform_windows.MediaTests` | сделано вместе с этапом 1 |
 | 5. Питание и сессия | `actions/system.py` | `Power`, `System`, `WindowManager` | `LockWorkStation`, `shutdown.exe`, `SetSuspendState`, `GetSystemPowerStatus`, `/proc`-аналоги через WinAPI | `loginctl`, `systemctl`, `xset`/`swaymsg`, `/sys/class/power_supply`, `/proc`, `wmctrl`/`xdotool` | `test_platform_windows.PowerTests/SystemTests`, `test_platform_contract` | сделано вместе с этапом 1 |
 | 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths.documents_dir/screenshots_dir` | MCI/`winsound` — в адаптере; настройки и данные рядом с программой, как было | `paplay`/`aplay`/`ffplay`; настройки в XDG, миграция из папки программы | `test_tts`, `test_platform_paths` (20) | закрыт |
-| 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `setShape` — остаётся в Windows-коде | Electron без `setShape` (прозрачное окно), `.desktop`-автозапуск | ручная проверка + `test_launcher` | не начат |
+| 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `taskkill /T`, поиск Node в `Program Files`/nvm, обход `--disable-gpu-sandbox` | группа процессов через `killpg`, поиск Node в `/usr/bin`/nvm/fnm/asdf, обход `--no-sandbox` | `test_overlay` (11) | закрыт: Electron кроссплатформенный, `setShape` не используется; лаунчер — Windows-only с понятным сообщением; автозапуска нет и на Windows |
 | 8. Упаковка | `build_exe.py`, `Pyatnitsa.iss`, новый `packaging/` | — | PyInstaller + Inno Setup, как сейчас | PyInstaller + AppImage (универсально), `.deb`, `tar.gz`, `PKGBUILD` для Arch | сборка в CI, smoke-запуск | не начат |
 
 ## Пакет `app/platform_layer/`
@@ -169,6 +169,7 @@ Windows **не** переехал в `%APPDATA%`: у уже установлен
 | Окна | `wmctrl`, `xdotool` | `wmctrl`, `xdotool` / `wmctrl`, `xdotool` |
 | Озвучка | `paplay`, `aplay`, `ffplay` | `libpulse`, `alsa-utils`, `ffmpeg` |
 | Корзина | `gio trash --empty` | `glib2` / `libglib2.0-bin` |
+| Окно (Electron) | Node.js 20+ (только для сборки), сам Electron тянет GTK/NSS | `gtk3`, `nss`, `libxss`, `libasound2` / `libgtk-3-0`, `libnss3`, `libxss1`, `libasound2` |
 
 ## Импорт ядра на Linux
 

@@ -82,6 +82,13 @@ def link_path(name: str) -> Path:
     return desktop_dir() / f"{name}{suffix}"
 
 
+def _log_file() -> Path:
+    """Куда пишется журнал: на Linux это XDG-каталог данных, а не ``data/``."""
+    from config import LOG_FILE
+
+    return LOG_FILE
+
+
 def launcher_exe() -> Path | None:
     """Собранный лаунчер «Пятница.exe», если он есть (см. build_exe.py)."""
     target = BASE_DIR / PYATNITSA_EXE_NAME
@@ -153,7 +160,8 @@ def create_shortcut(name: str, exe_copy: bool = True) -> int:
     print(f"Ярлык создан: {link}")
     print(f"  команда:      {target.name} {arguments}".rstrip())
     print(f"  рабочая папка: {BASE_DIR}")
-    print("  окна консоли нет, лог — data/pyatnitsa.log, интерфейс откроется вместе с ассистентом.")
+    print(f"  окна консоли нет, лог — {_log_file()}, "
+          "интерфейс откроется вместе с ассистентом.")
     if built is not None:
         print("  лаунчер сам находит Python и запускает ядро (pythonw.exe).")
     else:

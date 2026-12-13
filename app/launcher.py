@@ -305,7 +305,24 @@ def log_tail(root: Path | None, lines: int = 6) -> str:
     return "\n".join(line.strip() for line in tail)
 
 
+def _is_windows() -> bool:
+    """Лаунчер собирается только под Windows (см. build_exe.py)."""
+    from platform_layer import get_platform
+
+    return get_platform().name == "windows"
+
+
 def main() -> int:
+    if not _is_windows():
+        # Лаунчер — обёртка Windows-сборки: он ищет python.exe в реестре и в
+        # стандартных местах, запускает ядро без окна консоли и ждёт ответа API.
+        # На Linux ни того, ни другого не нужно: ярлык .desktop запускает
+        # main.py напрямую, а консоли у него нет по построению.
+        log("запуск лаунчера на не-Windows — подсказываю про main.py", None)
+        print("Лаунчер — часть Windows-сборки.\n"
+              "На Linux запускайте main.py или ярлык «Пятница» на рабочем столе.")
+        return 1
+
     root = project_root()
     if root is None:
         log("не найдена папка проекта (рядом нет main.py)", None)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -52,7 +53,13 @@ def _env_path(name: str) -> Path | None:
 
 
 def _node_install_dirs() -> Iterator[Path]:
-    """Каталоги, где обычно лежит node.exe / npm.cmd."""
+    """Каталоги, где обычно лежит node / npm.
+
+    Windows и Linux ищутся по-разному: на Windows установщик кладёт node.exe в
+    ``C:\\Program Files\\nodejs``, а на Linux двоичный файл живёт в ``bin``
+    рядом с версией (nvm, fnm, asdf). Поэтому каталоги версий перебираются
+    вместе с их подпапками ``bin`` — лишние просто не существуют.
+    """
     seen: set[str] = set()
 
     def push(path: Path | None) -> Iterator[Path]:
@@ -64,43 +71,64 @@ def _node_install_dirs() -> Iterator[Path]:
         seen.add(key)
         yield path
 
-    fixed = [
-        # Портативный Node.js из установщика: {app}\tools\node. Лежит рядом
-        # с desktop\, поэтому ищем его первым — он «свой» и точно той версии,
-        # под которую собирали окно. Галочка в установщике может быть снята,
-        # тогда каталога просто нет (push это переживёт).
-        DESKTOP_DIR.parent / "tools" / "node",
-        (_env_path("ProgramFiles") or Path(r"C:\Program Files")) / "nodejs",
-        (_env_path("ProgramFiles(x86)") or Path(r"C:\Program Files (x86)")) / "nodejs",
-        (_env_path("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        / "Programs" / "nodejs",
-        (_env_path("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Volta" / "bin",
-        (_env_path("ProgramData") or Path(r"C:\ProgramData")) / "chocolatey" / "bin",
-        (_env_path("USERPROFILE") or Path.home()) / "scoop" / "apps" / "nodejs" / "current",
-        (_env_path("USERPROFILE") or Path.home()) / "scoop" / "shims",
-    ]
+    home = Path.home()
+    if os.name == "nt":
+        fixed = [
+            # Портативный Node.js из установщика: {app}\tools\node. Лежит рядом
+            # с desktop\, поэтому ищем его первым — он «свой» и точно той версии,
+            # под которую собирали окно. Галочка в установщике может быть снята,
+            # тогда каталога просто нет (push это переживёт).
+            DESKTOP_DIR.parent / "tools" / "node",
+            (_env_path("ProgramFiles") or Path(r"C:\Program Files")) / "nodejs",
+            (_env_path("ProgramFiles(x86)") or Path(r"C:\Program Files (x86)")) / "nodejs",
+            (_env_path("LOCALAPPDATA") or home / "AppData" / "Local")
+            / "Programs" / "nodejs",
+            (_env_path("LOCALAPPDATA") or home / "AppData" / "Local") / "Volta" / "bin",
+            (_env_path("ProgramData") or Path(r"C:\ProgramData")) / "chocolatey" / "bin",
+            (_env_path("USERPROFILE") or home) / "scoop" / "apps" / "nodejs" / "current",
+            (_env_path("USERPROFILE") or home) / "scoop" / "shims",
+        ]
+        version_roots = [
+            (_env_path("APPDATA") or home / "AppData" / "Roaming") / "nvm",
+            (_env_path("ProgramData") or Path(r"C:\ProgramData")) / "nvm",
+            (_env_path("LOCALAPPDATA") or home / "AppData" / "Local")
+            / "fnm" / "node-versions",
+        ]
+    else:
+        fixed = [
+            DESKTOP_DIR.parent / "tools" / "node" / "bin",
+            Path("/usr/local/bin"),
+            Path("/usr/bin"),
+            Path("/opt/node/bin"),
+            Path("/snap/bin"),
+            home / ".local" / "bin",
+            home / ".volta" / "bin",
+            home / ".bun" / "bin",
+        ]
+        version_roots = [
+            home / ".nvm" / "versions" / "node",
+            home / ".local" / "share" / "fnm" / "node-versions",
+            home / ".asdf" / "installs" / "nodejs",
+        ]
+
     for folder in fixed:
         yield from push(folder)
 
-    # nvm-windows: %APPDATA%\nvm\v24.20.0 — версии перебираем от новых к старым.
+    # Менеджеры версий: <корень>/<версия>[/installation][/bin]. Версии
+    # перебираем от новых к старым — свежая сборка окна рассчитана на них.
     versioned: list[Path] = []
-    for root in (
-        (_env_path("APPDATA") or Path.home() / "AppData" / "Roaming") / "nvm",
-        (_env_path("ProgramData") or Path(r"C:\ProgramData")) / "nvm",
-        (_env_path("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        / "fnm" / "node-versions",
-    ):
+    for root in version_roots:
         if not root.is_dir():
             continue
         try:
             for child in root.iterdir():
                 if not child.is_dir():
                     continue
-                versioned.append(child)
-                versioned.append(child / "installation")   # раскладка fnm
+                versioned.extend((child, child / "bin",
+                                  child / "installation", child / "installation" / "bin"))
         except OSError:
             continue
-    versioned.sort(key=lambda p: p.name, reverse=True)
+    versioned.sort(key=lambda p: p.parent.name + p.name, reverse=True)
     for folder in versioned:
         yield from push(folder)
 
@@ -376,13 +404,28 @@ class OverlayProcess:
                 subprocess.run(["taskkill", "/pid", str(self.process.pid), "/T", "/F"],
                                capture_output=True, timeout=timeout, check=False)
             else:
-                self.process.terminate()
+                # На POSIX дерева процессов нет, зато есть группа: Electron
+                # запускается отдельной сессией (см. _launch_once), поэтому
+                # сигнал группе гасит и zygote, и renderer, и GPU.
+                self._signal_group(signal.SIGTERM)
         except (OSError, subprocess.SubprocessError):
             pass
         try:
             self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             log("Оверлей не закрылся штатно", "warn")
+            if os.name != "nt":
+                self._signal_group(signal.SIGKILL)
+
+    def _signal_group(self, sig: int) -> None:
+        """Сигнал всей группе процессов Electron. Молча — если группы нет."""
+        try:
+            os.killpg(os.getpgid(self.process.pid), sig)
+        except (OSError, ProcessLookupError):
+            try:
+                self.process.terminate()
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------- запуск GPU
@@ -393,9 +436,16 @@ class OverlayProcess:
 # закрывает всё приложение — снаружи это выглядит как «окно не запускается».
 # Лечится флагом --disable-gpu-sandbox: рендер остаётся аппаратным, sandbox
 # снимается только с GPU-процесса.
-
 GPU_SANDBOX_FLAG = "--disable-gpu-sandbox"
-FALLBACK_FLAGS = [GPU_SANDBOX_FLAG]
+
+# На Linux та же картина бывает по другой причине: дистрибутив запрещает
+# непривилегированные user namespaces (Ubuntu 23.10+), и Chromium не может
+# поднять свой sandbox — окно закрывается через секунду после старта. Тогда
+# помогает только --no-sandbox. Окно показывает локальные файлы и ходит на
+# 127.0.0.1, так что цена приемлемая; включается лишь как обход, не по умолчанию.
+LINUX_SANDBOX_FLAG = "--no-sandbox"
+
+FALLBACK_FLAGS = [GPU_SANDBOX_FLAG] if os.name == "nt" else [LINUX_SANDBOX_FLAG]
 
 # Файл-памятка: если обход уже сработал, второй раз не тратим время на падение.
 FLAGS_FILE = Path(config.DATA_DIR) / "overlay_flags.json"
@@ -446,7 +496,10 @@ def _launch_once(api_url: str, extra_flags: list[str]) -> subprocess.Popen | Non
     log(f"Запускаю оверлей: {api_url}"
         + (f" (флаги: {' '.join(extra_flags)})" if extra_flags else ""), "info")
     try:
-        return subprocess.Popen(args, cwd=str(DESKTOP_DIR), env=env)
+        # На POSIX — своя сессия: тогда остановка гасит всю группу Electron,
+        # а Ctrl+C в терминале ассистента не закрывает окно раньше времени.
+        return subprocess.Popen(args, cwd=str(DESKTOP_DIR), env=env,
+                                start_new_session=(os.name != "nt"))
     except OSError as exc:
         log(f"Оверлей не запустился: {exc}", "error")
         return None
