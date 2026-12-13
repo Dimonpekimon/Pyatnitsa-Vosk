@@ -21,7 +21,7 @@ windows-latest, и только потом переводится на Linux п�
 | 3. Буфер обмена, скриншоты, OCR | `actions/media.py`, `vision.py` | `Clipboard`, `Media.grab`, `Ocr` | `pyperclip`, `ImageGrab`, `Windows.Media.Ocr` | `wl-clipboard`/`xclip`/`xsel`, `grim`/`gnome-screenshot`/`spectacle`/`import`/`scrot`, `tesseract` | `test_platform_windows.MediaTests`, `test_platform_contract.LinuxPlatformTests` | сделано вместе с этапом 1 |
 | 4. Громкость, медиа-клавиши, яркость | `actions/system.py`, `actions/media.py` | `Media.volume/brightness/media_key` | `pycaw`, `keybd_event`, `screen-brightness-control` | `pactl`, `playerctl`, `brightnessctl` | `test_platform_windows.MediaTests` | сделано вместе с этапом 1 |
 | 5. Питание и сессия | `actions/system.py` | `Power`, `System`, `WindowManager` | `LockWorkStation`, `shutdown.exe`, `SetSuspendState`, `GetSystemPowerStatus`, `/proc`-аналоги через WinAPI | `loginctl`, `systemctl`, `xset`/`swaymsg`, `/sys/class/power_supply`, `/proc`, `wmctrl`/`xdotool` | `test_platform_windows.PowerTests/SystemTests`, `test_platform_contract` | сделано вместе с этапом 1 |
-| 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths` | MCI/`winsound` — в адаптере (сделано) | `paplay`/`aplay`/`ffplay` (сделано) | `test_tts` | плейбек сделан; **настройки в XDG — не начаты** |
+| 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths.documents_dir/screenshots_dir` | MCI/`winsound` — в адаптере; настройки и данные рядом с программой, как было | `paplay`/`aplay`/`ffplay`; настройки в XDG, миграция из папки программы | `test_tts`, `test_platform_paths` (20) | закрыт |
 | 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `setShape` — остаётся в Windows-коде | Electron без `setShape` (прозрачное окно), `.desktop`-автозапуск | ручная проверка + `test_launcher` | не начат |
 | 8. Упаковка | `build_exe.py`, `Pyatnitsa.iss`, новый `packaging/` | — | PyInstaller + Inno Setup, как сейчас | PyInstaller + AppImage (универсально), `.deb`, `tar.gz`, `PKGBUILD` для Arch | сборка в CI, smoke-запуск | не начат |
 
@@ -85,13 +85,22 @@ app/platform_layer/
 
 | | Windows | Linux |
 |---|---|---|
-| Настройки | `%APPDATA%\Pyatnitsa` | `$XDG_CONFIG_HOME/pyatnitsa` (fallback `~/.config/pyatnitsa`) |
-| Данные | `%LOCALAPPDATA%\Pyatnitsa` | `$XDG_DATA_HOME/pyatnitsa` (fallback `~/.local/share/pyatnitsa`) |
-| Кэш | `%LOCALAPPDATA%\Pyatnitsa\cache` | `$XDG_CACHE_HOME/pyatnitsa` (fallback `~/.cache/pyatnitsa`) |
+| Настройки | рядом с программой (как было) | `$XDG_CONFIG_HOME/pyatnitsa` (fallback `~/.config/pyatnitsa`) |
+| Данные | `<программа>\data` (как было) | `$XDG_DATA_HOME/pyatnitsa` (fallback `~/.local/share/pyatnitsa`) |
+| Кэш | `<программа>\data\tts_cache` (как было) | `$XDG_CACHE_HOME/pyatnitsa` (fallback `~/.cache/pyatnitsa`) |
+| Скриншоты | `<Документы>\Скриншоты Пятницы` | `<Изображения>/Скриншоты Пятницы` |
+| Список команд | `<Документы>\Пятница — команды.txt` | `<Документы>/Пятница — команды.txt` |
 
 Пустая переменная считается незаданной, относительный путь — недопустимым
-(так требует спецификация XDG). Существующие пути в `config.py` пока **не**
-переключены: это этап 6, вместе с переносом настроек из реестра в JSON.
+(так требует спецификация XDG). `~` и `$HOME` в начале раскрываются вручную:
+`xdg-user-dirs` пишет локализованные пути именно так (`$HOME/Изображения`).
+
+Windows **не** переехал в `%APPDATA%`: у уже установленной версии файл настроек
+лежал рядом с программой, и перенос потерял бы его вместе с ключом нейросети.
+Установочная раскладка (`windows_dirs()` без `root`) остаётся готовой веткой для
+этапа 8 — переезд возможен только вместе с миграцией. На Linux миграция есть:
+если рядом с программой нашёлся `pyatnitsa_settings.json` (или старый
+`jarvis_settings.json`), он копируется в XDG-каталог при первом запуске.
 
 ## Guard-тест
 
@@ -172,8 +181,7 @@ app/platform_layer/
 
 С этапа 1 проверка проходит: ни один модуль не тянет Windows-пакеты на этапе
 импорта. Значит `main.py` на Linux доходит до загрузки моделей, и остаются
-только задачи этапов 6–8 (настройки в XDG, UI, упаковка), а не «импорт падает
-на pywin32».
+только задачи этапов 7–8 (UI и упаковка), а не «импорт падает на pywin32».
 
 ## CI
 
@@ -279,5 +287,6 @@ openSUSE — разница только в том, чем ставить пак
   а озвучка уходит на `paplay`/`aplay`. Проверяется тестом
   `test_platform_imports.AudioUnavailableTests`.
 * Реальный запуск `main.py` на Linux не проверялся: машины нет. Импорт ядра
-  без Windows-пакетов уже проходит (`test_platform_imports`), поэтому остаются
-  этапы 6–8: настройки в XDG вместо каталога программы, UI и упаковка.
+  без Windows-пакетов уже проходит (`test_platform_imports`), настройки и данные
+  уезжают в XDG (`test_platform_paths.ConfigPathsTests`), поэтому остаются
+  этапы 7–8: UI (overlay, автозапуск) и упаковка.

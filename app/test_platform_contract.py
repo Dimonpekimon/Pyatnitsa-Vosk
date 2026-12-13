@@ -169,7 +169,8 @@ class StubPlatformTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
         self.platform = stub.build_stub_platform(
-            AppDirs(config=root / "config", data=root / "data", cache=root / "cache"),
+            AppDirs(config=root / "config", data=root / "data", cache=root / "cache",
+                    documents=root / "documents", screenshots=root / "screenshots"),
         )
 
     def test_paths_are_created(self):

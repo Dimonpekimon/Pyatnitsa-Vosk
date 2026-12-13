@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Каталоги приложения: %APPDATA% на Windows, XDG на Linux.
+"""Каталоги приложения: рядом с программой на Windows, XDG на Linux.
 
 Модуль намеренно чистый: окружение и домашний каталог передаются аргументами,
 поэтому Windows-ветку можно проверить на Linux и наоборот — этим и занимается
 ``test_platform_paths``.
 
-Существующие пути в ``config.py`` пока не переключены на этот слой: этап 0
-только добавляет возможность и не меняет поведение Windows-версии.
-Переключение — этап 6, вместе с переносом настроек из реестра в JSON.
+Почему Windows не переехал в %APPDATA%: там сейчас лежат настройки, модели и
+кэш озвучки, и перенос сменил бы путь у уже установленной версии — файл
+настроек «потерялся» бы вместе с ключом нейросети. Установленная раскладка
+(%APPDATA%\\Pyatnitsa) остаётся готовой веткой ``windows_dirs`` для этапа 8,
+когда переезд можно будет сделать с миграцией.
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ WINDOWS_APP_DIR = "Pyatnitsa"
 #: Имя папки под XDG-каталогами. Со строчной — как принято в Linux.
 LINUX_APP_DIR = "pyatnitsa"
 
+#: Имя папки со снимками экрана. Одно на обе ОС: по нему ищут файлы.
+SCREENSHOT_DIR_NAME = "Скриншоты Пятницы"
+
 
 @dataclass(frozen=True)
 class AppDirs:
@@ -31,6 +36,8 @@ class AppDirs:
     config: Path
     data: Path
     cache: Path
+    documents: Path
+    screenshots: Path
 
     def config_dir(self) -> Path:
         """Каталог настроек."""
@@ -44,26 +51,54 @@ class AppDirs:
         """Кэш, который не жалко потерять."""
         return self.cache
 
+    def documents_dir(self) -> Path:
+        """«Документы» пользователя — для текстовых файлов вроде списка команд."""
+        return self.documents
+
+    def screenshots_dir(self) -> Path:
+        """Куда складывать снимки экрана."""
+        return self.screenshots
+
     def ensure_dirs(self) -> None:
-        """Создаёт все три каталога. Повторный вызов безопасен.
+        """Создаёт каталоги приложения. Повторный вызов безопасен.
 
         ``exist_ok=True`` закрывает гонку между двумя запусками ассистента:
         второй не упадёт на уже созданной папке.
+
+        «Документы» и «Изображения» не создаются: это папки пользователя, и
+        заводить их от имени приложения невежливо. Папку под снимки создаёт
+        тот, кто снимает, — и только когда снимает.
         """
         for path in (self.config, self.data, self.cache):
             path.mkdir(parents=True, exist_ok=True)
 
 
 def windows_dirs(env: Mapping[str, str] | None = None,
-                 home: Path | None = None) -> AppDirs:
-    """Каталоги Windows: %APPDATA%\\Pyatnitsa и %LOCALAPPDATA%\\Pyatnitsa.
+                 home: Path | None = None,
+                 root: Path | None = None) -> AppDirs:
+    """Каталоги Windows.
 
-    Настройки — в Roaming (переезжают с профилем), данные и кэш — в Local
-    (привязаны к машине). Кэш лежит внутри данных, как и в текущем
-    ``config.CACHE_DIR``: так его видно рядом с моделями и легко почистить.
+    ``root`` задан — переносная раскладка: настройки и данные лежат рядом с
+    программой. Именно так работает текущая версия, и это поведение сохранено.
+
+    ``root`` не задан — установленная раскладка: настройки в
+    %APPDATA%\\Pyatnitsa (переезжают с профилем), данные и кэш — в
+    %LOCALAPPDATA%\\Pyatnitsa (привязаны к машине). Эта ветка ждёт этапа 8:
+    переезд возможен только вместе с миграцией настроек.
     """
     source = os.environ if env is None else env
     base = Path.home() if home is None else Path(home)
+
+    if root is not None:
+        portable = Path(root)
+        data = portable / "data"
+        return AppDirs(
+            config=portable,
+            data=data,
+            cache=data / "tts_cache",
+            documents=base / "Documents",
+            screenshots=base / "Documents" / SCREENSHOT_DIR_NAME,
+        )
 
     roaming = _env_value(source, "APPDATA") or base / "AppData" / "Roaming"
     local = _env_value(source, "LOCALAPPDATA") or base / "AppData" / "Local"
@@ -72,6 +107,8 @@ def windows_dirs(env: Mapping[str, str] | None = None,
         config=Path(roaming) / WINDOWS_APP_DIR,
         data=data,
         cache=data / "cache",
+        documents=base / "Documents",
+        screenshots=base / "Documents" / SCREENSHOT_DIR_NAME,
     )
 
 
@@ -88,10 +125,14 @@ def linux_dirs(env: Mapping[str, str] | None = None,
     """
     source = os.environ if env is None else env
     base = _posix_home(home)
+    documents = _xdg_dir(source, "XDG_DOCUMENTS_DIR", base / "Documents", base)
+    pictures = _xdg_dir(source, "XDG_PICTURES_DIR", base / "Pictures", base)
     return AppDirs(
         config=Path(_xdg_dir(source, "XDG_CONFIG_HOME", base / ".config", base) / LINUX_APP_DIR),
         data=Path(_xdg_dir(source, "XDG_DATA_HOME", base / ".local" / "share", base) / LINUX_APP_DIR),
         cache=Path(_xdg_dir(source, "XDG_CACHE_HOME", base / ".cache", base) / LINUX_APP_DIR),
+        documents=Path(documents),
+        screenshots=Path(pictures / SCREENSHOT_DIR_NAME),
     )
 
 
@@ -119,14 +160,21 @@ def _xdg_dir(source: Mapping[str, str], name: str, default: PurePosixPath,
     относительный путь недопустим — и то и другое молча заменяется значением
     по умолчанию. Иначе каталоги уехали бы в текущую папку запуска.
 
-    ``~`` в начале раскрывается вручную, а не через ``expanduser``: домашний
-    каталог приходит аргументом, и подставлять вместо него реальный было бы
-    неверно (в тестах и в службах он другой).
+    ``~`` и ``$HOME`` в начале раскрываются вручную, а не через
+    ``expanduser``: домашний каталог приходит аргументом, и подставлять вместо
+    него реальный было бы неверно (в тестах и в службах он другой). Второй
+    вариант встречается в ``~/.config/user-dirs.dirs``, который пишет
+    xdg-user-dirs: там путь записан как ``$HOME/Документы``.
     """
     value = _env_value(source, name)
     if value is None:
         return default
-    if value == "~" or value.startswith("~/"):
-        value = str(home) + value[1:]
+    for prefix in ("~", "$HOME", "${HOME}"):
+        if value == prefix:
+            value = str(home)
+            break
+        if value.startswith(prefix + "/"):
+            value = str(home) + value[len(prefix):]
+            break
     path = PurePosixPath(value)
     return path if path.is_absolute() else default

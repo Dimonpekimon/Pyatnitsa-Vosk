@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..base import Platform
 from ..paths import windows_dirs
 from .apps import WindowsApps
@@ -27,12 +29,18 @@ from .window_manager import WindowsWindowManager
 
 __all__ = ["build_platform"]
 
+#: Каталог программы: ``app/``, где лежат ``config.py`` и ``data/``.
+#: ``platform_layer/windows/__init__.py`` → на два уровня вверх.
+PROGRAM_DIR = Path(__file__).resolve().parents[2]
+
 
 def build_platform() -> Platform:
     """Собирает Windows-реализацию всех групп контракта."""
     return Platform(
         name="windows",
-        paths=windows_dirs(),
+        # Переносная раскладка: настройки и данные рядом с программой, как было
+        # до порта. Установочная (%APPDATA%) ждёт этапа 8 и миграции настроек.
+        paths=windows_dirs(root=PROGRAM_DIR),
         apps=WindowsApps(),
         media=WindowsMedia(),
         power=WindowsPower(),

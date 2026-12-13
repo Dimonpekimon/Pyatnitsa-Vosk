@@ -19,7 +19,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
+
+from platform_layer import get_platform
 
 # Windows не всегда позволяет создавать симлинки (нужен режим разработчика),
 # из-за чего huggingface_hub скачивает модели «пустыми» — файлы по 0 байт.
@@ -39,20 +42,45 @@ ASSISTANT_NAME = "Пятница"
 # =====================================================================
 #  ПУТИ
 # =====================================================================
+# Каталоги выбирает платформенный слой: на Windows это по-прежнему папка
+# программы, на Linux — XDG (~/.config/pyatnitsa, ~/.local/share/pyatnitsa).
+# Иначе установка из пакета писала бы настройки в /usr/share, куда обычному
+# пользователю нельзя.
 BASE_DIR = Path(__file__).resolve().parent
-SETTINGS_FILE = BASE_DIR / "pyatnitsa_settings.json"
+_DIRS = get_platform().paths
+_DIRS.ensure_dirs()
 
-# Совместимость: до переименования настройки лежали в jarvis_settings.json.
-# Переносим файл при первом запуске, чтобы не сбросились ключ Gemini, голос
-# и прочие пользовательские значения.
-_LEGACY_SETTINGS = BASE_DIR / "jarvis_settings.json"
-if not SETTINGS_FILE.exists() and _LEGACY_SETTINGS.exists():
-    try:
-        _LEGACY_SETTINGS.rename(SETTINGS_FILE)
-    except OSError:
-        pass
-DATA_DIR = BASE_DIR / "data"
-CACHE_DIR = DATA_DIR / "tts_cache"
+SETTINGS_FILE = _DIRS.config_dir() / "pyatnitsa_settings.json"
+
+
+def _migrate_settings() -> None:
+    """Переносит настройки из старого места рядом с программой.
+
+    До порта файл лежал в ``BASE_DIR``. На Windows там он и остаётся, поэтому
+    переносить нечего. На Linux каталог настроек другой: если человек скопировал
+    папку с программой и запустил её, ключ нейросети и голос должны переехать
+    сами, а не потеряться.
+
+    Копируем, а не переносим: исходник может быть на read-only носителе, а
+    лишний файл рядом с программой никому не мешает.
+    """
+    if SETTINGS_FILE.exists():
+        return
+    for name in ("pyatnitsa_settings.json", "jarvis_settings.json"):
+        source = BASE_DIR / name
+        if not source.exists() or source == SETTINGS_FILE:
+            continue
+        try:
+            shutil.copy2(source, SETTINGS_FILE)
+        except OSError:
+            continue
+        return
+
+
+_migrate_settings()
+
+DATA_DIR = _DIRS.data_dir()
+CACHE_DIR = _DIRS.cache_dir()
 MODELS_DIR = DATA_DIR / "models"
 VOICES_DIR = DATA_DIR / "voices"
 LOG_FILE = DATA_DIR / "pyatnitsa.log"
@@ -366,12 +394,13 @@ API_PORT = 8765                     # если порт занят, берётс
 # =====================================================================
 #  ВИДЕНИЕ (скриншот + анализ)
 # =====================================================================
-# Скриншоты — в «Документы», рядом с остальными файлами пользователя.
-SCREENSHOT_DIR = Path.home() / "Documents" / "Скриншоты Пятницы"
+# Скриншоты — в «Документы» на Windows и в «Изображения» на Linux: там их
+# ищут штатные средства системы. Папку выбирает платформенный слой.
+SCREENSHOT_DIR = _DIRS.screenshots_dir()
 OCR_LANGUAGE = "ru"                 # язык встроенного OCR Windows (ru, en-US, ...)
 
 # Список команд текстом. Создаётся и обновляется скриптом make_commands_list.py.
-COMMANDS_FILE = Path.home() / "Documents" / f"{ASSISTANT_NAME} — команды.txt"
+COMMANDS_FILE = _DIRS.documents_dir() / f"{ASSISTANT_NAME} — команды.txt"
 
 # =====================================================================
 #  ИМЯ ПРОЦЕССА

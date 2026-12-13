@@ -310,7 +310,13 @@ class StubWindowManager(_Recorder):
 def _default_dirs() -> AppDirs:
     """Каталоги во временной папке: заглушка не пишет в домашний каталог."""
     root = Path(tempfile.gettempdir()) / "pyatnitsa-stub"
-    return AppDirs(config=root / "config", data=root / "data", cache=root / "cache")
+    return AppDirs(
+        config=root / "config",
+        data=root / "data",
+        cache=root / "cache",
+        documents=root / "documents",
+        screenshots=root / "screenshots",
+    )
 
 
 def build_stub_platform(dirs: AppDirs | None = None) -> Platform:
