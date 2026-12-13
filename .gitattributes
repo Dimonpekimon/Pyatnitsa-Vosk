@@ -1,0 +1,10 @@
+# Переводы строк: скрипты Linux обязаны быть с LF.
+#
+# core.autocrlf=true (так репозиторий настроен на Windows) иначе кладёт в
+# блоб CRLF, и на Linux скрипт падает с «bad interpreter: /bin/sh^M» —
+# причём только после клонирования, поэтому локальная проверка этого не видит.
+# Правило действует для всех, независимо от их autocrlf.
+
+*.sh      text eol=lf
+PKGBUILD  text eol=lf
+*.desktop text eol=lf
