@@ -23,7 +23,7 @@ windows-latest, и только потом переводится на Linux п�
 | 5. Питание и сессия | `actions/system.py` | `Power`, `System`, `WindowManager` | `LockWorkStation`, `shutdown.exe`, `SetSuspendState`, `GetSystemPowerStatus`, `/proc`-аналоги через WinAPI | `loginctl`, `systemctl`, `xset`/`swaymsg`, `/sys/class/power_supply`, `/proc`, `wmctrl`/`xdotool` | `test_platform_windows.PowerTests/SystemTests`, `test_platform_contract` | сделано вместе с этапом 1 |
 | 6. TTS-плейбек и настройки | `tts.py`, `config.py`, `pyatnitsa_settings.json` | `TtsPlayback`, `Paths.documents_dir/screenshots_dir` | MCI/`winsound` — в адаптере; настройки и данные рядом с программой, как было | `paplay`/`aplay`/`ffplay`; настройки в XDG, миграция из папки программы | `test_tts`, `test_platform_paths` (20) | закрыт |
 | 7. UI: overlay, лаунчер, автозапуск | `overlay.py`, `launcher.py`, `desktop/` | — (UI вне контрактов) | `taskkill /T`, поиск Node в `Program Files`/nvm, обход `--disable-gpu-sandbox` | группа процессов через `killpg`, поиск Node в `/usr/bin`/nvm/fnm/asdf, обход `--no-sandbox` | `test_overlay` (11) | закрыт: Electron кроссплатформенный, `setShape` не используется; лаунчер — Windows-only с понятным сообщением; автозапуска нет и на Windows |
-| 8. Упаковка | `build_exe.py`, `Pyatnitsa.iss`, новый `packaging/` | — | PyInstaller + Inno Setup, как сейчас | PyInstaller + AppImage (универсально), `.deb`, `tar.gz`, `PKGBUILD` для Arch | сборка в CI, smoke-запуск | не начат |
+| 8. Упаковка | `packaging/` (`install.sh`, `build_tarball.sh`, `build_deb.sh`, `PKGBUILD`, `README.md`) | — | PyInstaller + Inno Setup, как было | `install.sh` + `venv` при первом запуске; tar.gz, `.deb`, `PKGBUILD` | job `packaging-linux`: сборка и раскладка пакетов | закрыт: AppImage и PyInstaller сознательно не делаются (см. `packaging/README.md`) |
 
 ## Пакет `app/platform_layer/`
 
@@ -190,7 +190,7 @@ Windows **не** переехал в `%APPDATA%`: у уже установлен
 * `tests` — существующие тесты на windows-latest по шагу на файл;
 * `tests-linux` — ubuntu-latest, Python 3.14, `apt-get install libportaudio2`,
   `pip install -r app/requirements.txt`, затем из `app/`:
-  `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows test_platform_imports`.
+  `python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows test_platform_imports test_overlay`.
   Первый прогон (12.12.2026) — зелёный за 38 с: маркеры PEP 508 действительно
   пропускают Windows-пакеты, платформенные тесты проходят на Linux.
   Прогон этапа 1 — зелёный за 26 с; до этого job ловил настоящую ошибку: два
@@ -203,6 +203,34 @@ Windows **не** переехал в `%APPDATA%`: у уже установлен
   `tts`, `speech` и `pyatnitsa_core`. Теперь импорт звука ловится шире, без
   звука озвучка уходит на запасной путь платформы, а на это есть отдельный тест
   `AudioUnavailableTests`.
+* `packaging-linux` — ubuntu-latest: `sh -n` для всех скриптов, затем
+  `build_tarball.sh` и `build_deb.sh`, проверка раскладки внутри архива и
+  `.deb` (`dpkg-deb -c`) и установка во временный префикс. Живой запуск
+  ассистента в CI невозможен: нет ни звуковой карты, ни графической сессии.
+
+## Упаковка
+
+`packaging/` — один установщик и три способа его вызвать: архив (любой
+дистрибутив), `.deb` (Debian/Ubuntu) и `PKGBUILD` (Arch). Раскладка в системе
+у всех одна, потому что все три зовут `install.sh`:
+
+| | Куда |
+|---|---|
+| Программа | `$PREFIX/lib/pyatnitsa` (в пакетах — `/usr/lib/pyatnitsa`) |
+| Запуск | `$PREFIX/bin/pyatnitsa` |
+| Ярлык | `$PREFIX/share/applications/pyatnitsa.desktop` + иконка в `hicolor` |
+
+Зависимости Python ставятся при **первом запуске**: обёртка создаёт `venv` и
+выполняет `pip install -r requirements.txt`. Поэтому установка пакета не
+требует сети и не может «зависнуть на середине», оставив систему в
+неопределённом состоянии. Плата — первый запуск занимает несколько минут.
+
+AppImage и сборка PyInstaller сознательно не делаются. AppImage требует
+`appimagetool` и FUSE, а выигрыша над архивом почти нет: зависимости всё равно
+ставятся через pip. PyInstaller пришлось бы учить нативным колёсам
+(`sherpa-onnx`, `piper-tts`, `av`) и Electron — риск получить нерабочий архив
+выше пользы. Причины записаны в `packaging/README.md`, чтобы это не выглядело
+забывчивостью.
 
 Windows-only пакеты в `requirements.txt` помечены `; sys_platform == "win32"`
 (pywin32, pycaw, comtypes, семь `winrt-*`). На Linux pip их пропускает —
@@ -254,8 +282,9 @@ openSUSE — разница только в том, чем ставить пак
 Поэтому:
 
 * **код** пишется один на все дистрибутивы, без `if distro == ...`;
-* **упаковка** — этап 8: AppImage (универсальный, работает везде), `.deb` для
-  Debian/Ubuntu, `tar.gz` как запасной вариант, `PKGBUILD` для Arch;
+* **упаковка** — этап 8: `tar.gz` (любой дистрибутив), `.deb` для
+  Debian/Ubuntu, `PKGBUILD` для Arch — все три через один `install.sh`, чтобы
+  раскладка не расходилась. AppImage не делается: см. раздел «Упаковка»;
 * **проверка** — на ubuntu-latest в CI (он же Debian-подобный) плюс ручной
   прогон на Arch: там самые свежие Python и PipeWire, поэтому Arch раньше всех
   показывает, что порт сломался на обновлении.

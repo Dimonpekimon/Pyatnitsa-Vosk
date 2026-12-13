@@ -1,0 +1,48 @@
+# Сборка для Arch Linux и производных (Manjaro, EndeavourOS, CachyOS).
+#
+# Установка из этой папки:
+#   makepkg -si
+#
+# Пакет ставит файлы в /usr и не тянет зависимости Python: их поставит
+# обёртка /usr/bin/pyatnitsa при первом запуске (см. packaging/install.sh).
+# Поэтому в depends — только то, что нужно для самого запуска, а всё
+# остальное в optdepends: без OCR или wmctrl ассистент работает, просто
+# часть команд отвечает «не реализовано».
+#
+# pkgver должен совпадать с APP_VERSION в app/config.py и с именем архива,
+# который собирает packaging/build_tarball.sh.
+
+pkgname=pyatnitsa
+pkgver=3.7
+pkgrel=1
+pkgdesc="Голосовой ассистент с настольным окном (локальное распознавание речи)"
+arch=('x86_64')
+url="https://github.com/Dimonpekimon/Pyatnitsa-Vosk"
+license=('MIT')
+depends=('python' 'xdg-utils' 'libnotify')
+optdepends=(
+    'zenity: окна с сообщениями'
+    'tesseract: распознавание текста на скриншотах'
+    'tesseract-data-rus: русский язык для OCR'
+    'wmctrl: управление окнами'
+    'xdotool: активное окно и сворачивание'
+    'brightnessctl: яркость экрана'
+    'playerctl: медиа-клавиши'
+    'wl-clipboard: буфер обмена в Wayland'
+    'xclip: буфер обмена в X11'
+    'libpulse: громкость и вывод звука'
+    'alsa-utils: запасной вывод звука'
+    'glib2: очистка корзины'
+    'grim: скриншоты в Wayland'
+    'nodejs: пересборка настольного окна'
+)
+options=('!strip')
+source=("${pkgname}-${pkgver}-linux.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}-linux"
+    # Тот же установщик, что и для tar.gz: раскладка в системе не может
+    # разойтись с «ручной» установкой.
+    sh packaging/install.sh --prefix /usr --destdir "$pkgdir"
+}

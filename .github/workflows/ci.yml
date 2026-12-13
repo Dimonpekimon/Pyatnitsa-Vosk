@@ -5,10 +5,12 @@ name: CI
 #   2. unittest — модульные тесты проекта, по шагу на файл: падение любого
 #      останавливает job, поэтому «зелёный» здесь означает «все зелёные»;
 #   3. tests-linux — платформенные тесты на ubuntu-latest: весь платформенный
-#      слой (этапы 0-1, см. PORTING.md) и Windows-адаптеры с подменёнными
-#      системными вызовами. Остальные тесты Windows-зависимы (pywin32, winrt,
-#      ctypes.windll) и на Linux пока не запускаются: job был бы красным с
-#      первого дня. Это отдельная задача следующих этапов.
+#      слой (этапы 0-7, см. PORTING.md), импорт ядра без Windows-пакетов,
+#      оверлей и Windows-адаптеры с подменёнными системными вызовами. Остальные
+#      тесты Windows-зависимы (pywin32, winrt, ctypes.windll) и на Linux пока не
+#      запускаются: job был бы красным с первого дня. Это отдельная задача.
+#   4. packaging-linux — сборка архива и .deb тем же install.sh, что и ручная
+#      установка: проверяется раскладка внутри пакетов и установка в префикс.
 #
 # selftest.py в CI не запускается намеренно: три его проверки требуют
 # скачанных голосов Piper (63 МБ), а ToneCacheTests в test_tts.py — ещё и
@@ -109,3 +111,44 @@ jobs:
       - name: Платформенные тесты
         working-directory: app
         run: python -m unittest -v test_platform_paths test_platform_contract test_platform_guard test_platform_windows test_platform_imports test_overlay
+
+  # Упаковка: архив и .deb собираются тем же install.sh, что и ручная
+  # установка, поэтому проверяется и раскладка, и сам установщик. Живой запуск
+  # ассистента здесь невозможен — нет ни звуковой карты, ни графической сессии.
+  packaging-linux:
+    name: packaging (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Синтаксис скриптов
+        run: |
+          for script in packaging/*.sh; do
+            echo "проверяю $script"
+            sh -n "$script"
+          done
+      - name: Сборка архива и .deb
+        run: |
+          sh packaging/build_tarball.sh
+          sh packaging/build_deb.sh
+      - name: Раскладка внутри пакетов
+        run: |
+          set -eu
+          ls -l dist
+          tar -tzf dist/*.tar.gz | grep -q "/app/main.py"
+          tar -tzf dist/*.tar.gz | grep -q "/packaging/install.sh"
+          tar -tzf dist/*.tar.gz | grep -q "/app/desktop/dist/main/main.js"
+          dpkg-deb -c dist/*.deb | grep -q "./usr/bin/pyatnitsa"
+          dpkg-deb -c dist/*.deb | grep -q "./usr/lib/pyatnitsa/main.py"
+          dpkg-deb -c dist/*.deb | grep -q "./usr/share/applications/pyatnitsa.desktop"
+          dpkg-deb -f dist/*.deb Depends | grep -q "python3-venv"
+      - name: Установка во временный префикс
+        run: |
+          set -eu
+          sh packaging/install.sh --prefix "$PWD/tmp/prefix"
+          test -x tmp/prefix/bin/pyatnitsa
+          sh -n tmp/prefix/bin/pyatnitsa          # обёртка — валидный sh
+          test -f tmp/prefix/lib/pyatnitsa/main.py
+          test -f tmp/prefix/share/icons/hicolor/256x256/apps/pyatnitsa.png
+          grep -q "Exec=$PWD/tmp/prefix/bin/pyatnitsa" \
+            tmp/prefix/share/applications/pyatnitsa.desktop
+          grep -q "^Terminal=false" tmp/prefix/share/applications/pyatnitsa.desktop
