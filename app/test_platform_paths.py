@@ -20,6 +20,8 @@ from unittest import mock
 from platform_layer import paths
 from platform_layer.base import Paths
 
+import config
+
 APP_DIR = Path(__file__).resolve().parent
 
 #: Типичное окружение Windows-пользователя bob.
@@ -176,16 +178,33 @@ class EnsureDirsTests(unittest.TestCase):
 class ConfigPathsTests(unittest.TestCase):
     """``config.py`` берёт каталоги у платформенного слоя, а не считает сам.
 
-    Проверка идёт отдельным процессом с подменённым ``sys.platform``: только
+    Проверка идёт отдельным процессом с подменённым ``get_platform``: только
     так видно, что на Linux настройки действительно уезжают в XDG, а не
     остаются рядом с программой.
+
+    ``sys.platform`` здесь не подменяется намеренно: от него зависит стандартная
+    библиотека (`shutil` на «win32» тянет `_winapi`), и такой тест падал бы на
+    Linux раньше, чем проверял что-то по делу.
     """
 
     SCRIPT = """
 import json
-import sys
+from pathlib import Path
 
-sys.platform = {platform!r}
+import platform_layer
+from platform_layer import paths
+
+home = Path({home!r})
+
+
+class FakePlatform:
+    \"\"\"Платформа нужной ОС: только каталоги, остальное не нужно.\"\"\"
+
+    name = {name!r}
+    paths = {dirs}
+
+
+platform_layer.get_platform = lambda: FakePlatform()
 
 import config
 
@@ -198,15 +217,16 @@ print(json.dumps({{
 }}))
 """
 
-    def _config_paths(self, platform: str, home: Path) -> dict:
+    def _config_paths(self, dirs_call: str, name: str, home: Path) -> dict:
         env = dict(os.environ)
-        for name in list(env):
-            if name.startswith("XDG_"):
-                del env[name]
+        for key in list(env):
+            if key.startswith("XDG_"):
+                del env[key]
         env["HOME"] = str(home)
         env["USERPROFILE"] = str(home)          # Path.home() на Windows
+        script = self.SCRIPT.format(home=str(home), name=name, dirs=dirs_call)
         result = subprocess.run(
-            [sys.executable, "-c", self.SCRIPT.format(platform=platform)],
+            [sys.executable, "-c", script],
             cwd=str(APP_DIR), env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr[-2000:])
@@ -215,7 +235,7 @@ print(json.dumps({{
     def test_linux_uses_xdg(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            paths_ = self._config_paths("linux", home)
+            paths_ = self._config_paths("paths.linux_dirs(env={}, home=home)", "linux", home)
         self.assertEqual(paths_["settings"],
                          str(home / ".config" / "pyatnitsa" / "pyatnitsa_settings.json"))
         self.assertEqual(paths_["data"], str(home / ".local" / "share" / "pyatnitsa"))
@@ -226,24 +246,39 @@ print(json.dumps({{
     def test_windows_keeps_files_next_to_program(self):
         """Поведение Windows не меняется: настройки рядом с программой."""
         with tempfile.TemporaryDirectory() as tmp:
-            paths_ = self._config_paths("win32", Path(tmp))
+            home = Path(tmp)
+            dirs = f"paths.windows_dirs(env={{}}, home=home, root=Path({str(APP_DIR)!r}))"
+            paths_ = self._config_paths(dirs, "windows", home)
         self.assertEqual(paths_["settings"], str(APP_DIR / "pyatnitsa_settings.json"))
         self.assertEqual(paths_["data"], str(APP_DIR / "data"))
         self.assertEqual(paths_["cache"], str(APP_DIR / "data" / "tts_cache"))
 
-    def test_settings_migrate_from_program_dir_on_linux(self):
-        """Скопировал папку с программой и запустил — ключ должен переехать."""
-        source = APP_DIR / "pyatnitsa_settings.json"
-        if source.exists():
-            self.skipTest("рядом с программой уже есть настоящие настройки")
+    def test_settings_migrate_from_program_dir(self):
+        """Скопировал папку с программой и запустил — настройки должны переехать."""
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            source.write_text('{"ASSISTANT_NAME": "Пятница"}', encoding="utf-8")
-            self.addCleanup(source.unlink)
-            self._config_paths("linux", home)
-            migrated = home / ".config" / "pyatnitsa" / "pyatnitsa_settings.json"
-            self.assertTrue(migrated.is_file(), msg="настройки не переехали")
-            self.assertIn("ASSISTANT_NAME", migrated.read_text(encoding="utf-8"))
+            base = Path(tmp)
+            (base / "pyatnitsa_settings.json").write_text(
+                '{"ASSISTANT_NAME": "Пятница"}', encoding="utf-8")
+            target = base / "config" / "pyatnitsa_settings.json"
+            target.parent.mkdir()
+            with mock.patch.object(config, "BASE_DIR", base), \
+                    mock.patch.object(config, "SETTINGS_FILE", target):
+                config._migrate_settings()
+            self.assertTrue(target.is_file(), msg="настройки не переехали")
+            self.assertIn("ASSISTANT_NAME", target.read_text(encoding="utf-8"))
+
+    def test_existing_settings_are_not_overwritten(self):
+        """Свои настройки главнее старых рядом с программой."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "pyatnitsa_settings.json").write_text('{"old": 1}', encoding="utf-8")
+            target = base / "config" / "pyatnitsa_settings.json"
+            target.parent.mkdir()
+            target.write_text('{"new": 2}', encoding="utf-8")
+            with mock.patch.object(config, "BASE_DIR", base), \
+                    mock.patch.object(config, "SETTINGS_FILE", target):
+                config._migrate_settings()
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"new": 2}')
 
 
 if __name__ == "__main__":
